@@ -1,0 +1,697 @@
+﻿﻿微钉助手 · 源码说明
+==================================================
+
+微钉助手 v1.5.0.3　作者：恋天 / shenyun919　© 2026 恋天、shenyun919 保留所有权利
+兼容微信：3.8 / 3.9 / 4.0 / 4.1 / 4.2　兼容钉钉：桌面版（Qt 壳 + Chromium 内容）
+
+
+一、这个包里有什么
+--------------------------------------------------
+app_pyside.py        主程序。整个界面 + 微信/钉钉双对接 + 无障碍门控热激活 + 诊断导出都在这一个文件里，约 350 KB
+store.py             数据层。读写 微钉助手.db，管默认配置（含 log_on）、常用回复、分类配色
+version_info.txt     exe 版本信息（打包后 exe 右键 → 属性 → 详细信息 里能看到）
+微钉助手.ico          程序图标（打包用）
+图标.png             图标原图（留档，方便以后再改）
+uia_gen\             随包的 UIA 接口模块（打包必须带上，见第九条）
+   UIAutomationClient.py
+   stdole.py
+   _944DE083_8FB8_45CF_BCB7_C477ACB2F897_0_1_0.py
+   _00020430_0000_0000_C000_000000000046_0_2_0.py
+附件\                 话术附件的存放目录（现在是空的，软件会往里放图片/文件）
+使用说明.txt          给客户看的说明书（不是给开发看的）
+源码说明.txt          本文件
+
+注：这个包里没有放 微钉助手.db。首次运行时 store.init() 会自动建库，
+写入默认配置和常用回复示例，跑起来就能看见界面。
+
+
+二、跑起来需要什么环境
+--------------------------------------------------
+· Windows 10 / 11，64 位
+· Python 3.10+（打包实测用 3.13.3；3.9 以上都可以）
+· 第三方库：PySide6、uiautomation、pywin32、comtypes
+  只打包时才需要 PyInstaller
+
+一条命令装齐（国内用清华源）：
+
+  python -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple PySide6 uiautomation pywin32 comtypes pyinstaller
+
+
+三、从源码运行
+--------------------------------------------------
+1. 把整个文件夹解到任意目录（中文、英文均可；实测 v1.5 起已不受路径语言
+   影响，当年的「中文路径报错」是旧 PyInstaller 打包方式的问题）。
+   唯一的小限制：构建目录建议用纯英文路径（PyInstaller 旧坑）。
+2. 用 pythonw 启动，不留黑框控制台：
+
+   pythonw app_pyside.py
+
+3. 首次运行会在同目录生成 微钉助手.db 和 附件\。
+4. 想看到报错就改成 python app_pyside.py，控制台里会打 traceback。
+
+
+四、代码结构（app_pyside.py 里按这个顺序看）
+--------------------------------------------------
+0. 文件顶部：APP_VERSION/APP_BUILD 常量、write_log/log_enabled/set_log_enabled
+   （日志总入口，1.3.9.6 起受 log_on 配置控制）、log_file_path
+1. 常量区：配色（GREEN/BG/CARD…）、字体 FONT、圆角 RADIUS、图标字符
+   （含 ICON_MAIN_HIDE / ICON_MAIN_SHOW）、导航九页定义
+2. 自绘控件：圆角卡片 white_card、开关 ToggleSwitch、滑杆 slider_block
+   （拖动停顿 350ms + 松手双通道落库，1.3.9.8）、分段按钮 SegButton、
+   自绘按钮 primary_btn、提示浮层 toast（QToolTip 在本机会弹黑方块，
+   所以提示都用自绘浮层）
+3. store 接口：所有读写都走 store.py，配置统一存在 配置表
+4. _proc_exe / _proc_path：用 ctypes 的 QueryFullProcessImageNameW 拿进程名/完整路径
+   （环境里没有 psutil，不要改成 psutil）
+5. class WeChatLink
+   · find_hwnd()      认哪个窗口是微信：只认「可见」或「最小化」的窗口，
+                      排除类名含 MessageWindow 的托盘消息窗（那是坑，见第九条）
+   · restore_if_needed()  只在最小化时 SW_RESTORE，托盘隐藏窗绝不强显
+   · follow_wx_visibility()  微信最小化/托盘时自己也隐藏；微信没开时不隐藏自己
+   · current_friend() 读当前聊天对象（好友名）
+   · wake_path / check_wake  重复启动时把自己叫回来，不硬开第二个进程
+6. class WeChatSender
+   · input_field(root)        三层兜底找输入框：① 自动名 ② 类名 ③ 几何位置
+   · input_field_any()        主窗找不到时，遍历微信进程所有大窗口的树
+   · send_button(root)        按按钮名找；找不到退到 XOutlineButton（取最右下角）
+   · click_center(el)         真点一下控件中心（老版本微信对 SetFocus 不响应）
+   · _remember(key, val)      兜底认出来的节点自动写回配置表 → 下次直接命中
+   · autodetect()             「自动识别节点」按钮背后：先热激活界面树，
+                              再一次扫出四个参数
+   · send_script              粘贴 → 按发送方式（按钮/回车/Ctrl+回车）；
+                              输入框找不到时先热激活再重试
+7. class WxGate  ★ 1.1.0 新增，微信 4.x 界面树热激活，诊断报告问题的正解
+   · ensure(hwnd)           主入口：树已物化零成本返回；没物化就热写 gate 字节。
+                            失败后冷却 15 秒，轮询不会反复扫 198MB DLL
+   · _scan(dll_path)        在 Weixin.dll 里按字节码模式扫 gate 字节的 RVA：
+                            先找引用「qt.accessibility.core」的 lea rip-rel 指令，
+                            再找附近的「test rcx,rcx; je; cmp byte ptr [rip+x],0; je」，
+                            由 RIP 相对寻址算出字节地址；候选按离 core 引用点
+                            距离排序。197MB 实测全流程约 2 秒，结果落盘
+                            wxgate_rva.json，之后零扫描
+   · _candidates()          已验证 RVA（磁盘缓存）> 扫描候选 > 版本兜底表
+   · _mmui_present()        回读校验：树里出现 mmui:: 控件才算真写中了，
+                            写不中自动还原原字节再试下一个候选
+   · _screen_reader()       全部失败时设系统读屏标志（SPI_SETSCREENREADER），
+                            下次微信启动由微信自己建树
+   机制参考开源项目 wechatauto-replica（Apache-2.0）实现，只写微信进程内
+   1 个字节的 Qt 无障碍 active 标志位，不注入代码、不挂钩子、不改文件
+8. class WeChatDiag
+   · _ver(path)           读 exe 文件版本号（微信版本）
+   · windows()            枚举「像微信」的窗口：进程名 + 类名 + 标题一起判断
+   · tree(root, 500)      把 UIA 树拍平成一列文本
+   · report()             生成 诊断报告.txt。拍树前先热激活一次，报告里多
+                          一节「无障碍树状态」；拍树顺序微信主进程优先，
+                          WeChatAppEx.exe（小程序运行时）排后面，不误导排查
+9. 主窗 MainWindow：左导航九页（话术、备注、分类、快捷回复、外观、微信、危险操作、关于…）
+10. 快捷条 QuickBar：贴微信底部、与微信等宽、按条数自适应高度、超屏出滚动条、
+     常用短语开关（与设置页双向同步）；右上角三图标：眼睛（短语开关）、
+     短横/方框（主面板收起/唤回，1.4.0.0）、×（关闭；主面板收起时禁用）；
+     发送走主窗 send_script，同样吃到热激活；短语行按 QuickChip 真实宽度
+     排放（1.3.9.8，大字号不切半个方块）
+11. 入口：单实例锁 微钉助手.lock；唤醒文件 助手唤醒.txt（重复启动时把
+     主面板和快捷条一起唤回；store.init() 提前到 log_boot 之前，
+     否则启动日志读不到 log_on 开关——1.3.9.6）
+
+
+五、数据库（微钉助手.db，sqlite3）
+--------------------------------------------------
+表：
+  分类表        分类名、配色
+  分类数据表    话术正文、分类归属、排序
+  备注表        列名：编号 / 备注类型 / 好友标识 / 备注内容 / 创建时间 / 修改时间
+                备注类型 0=好友备注，1=公共备注（好友标识写「公共备注」）
+  附件表        话术带的图片/文件路径
+  配置表        key-value，界面所有设置都在这里（含微信对接四项、log_on、quick_on 等）
+   sqlite_sequence
+
+分发前必须脱敏（我每次打包都做这一步）：
+  删掉私人备注 → 清空附件表 → quick_recent 置空 → VACUUM
+  只保留数据和说明书，别把作者的库直接发出去。
+
+
+六、微信对接：四个参数 + 三层兜底
+--------------------------------------------------
+设置 → 危险操作 → 「微信对接参数」这四格，就是全部需要动的地方：
+
+  wx_process      微信进程名。可填多个，逗号分隔。
+                  留空/按默认时，程序自动认 weixin.exe（4.x）和 wechat.exe（3.x）
+  wx_name_node    好友名节点。AutomationId 含这段文字的节点，取它的名字当好友名
+  wx_input_node   聊天输入框节点。发送时往哪个输入框贴内容
+  wx_send_btn     发送按钮名称。找名字等于这个的按钮点；找不到就改用回车
+
+输入框的三层兜底（任何一层命中就能发）：
+  ① 自动名：配置值 + chat_input_field / chat_input / input_field / chatInput
+  ② 类名：ChatInputField / ChatInput / RichEdit / InputField / Edit
+  ③ 几何：窗口下半屏 55% 以下、宽度 ≥ 窗口 40% 的 Edit/Document 控件里，面积最大的那个
+
+发送按钮：名字对不上时，取类名含 XOutlineButton 的按钮中最靠右下角的；
+          再不行就回车发送（3.x 回车即发送）。
+
+
+七、微信以后再改版怎么办（不用改代码）
+--------------------------------------------------
+1. 客户点「自动识别节点」→ 四格自动填成他那台机器的真实值 → 点「保存并测试连接」
+2. 还不行，点「导出诊断报告」→ 软件根目录生成 诊断报告.txt，里面有：
+   微信版本号、每个窗口的进程路径/类名/尺寸、结论四项、整棵界面节点树（约 500 行）
+   把这个 txt 发给作者，按里面的节点名改默认值就行
+3. 程序还带自愈：兜底认到的节点会自动写回 配置表，下次直接命中
+
+只有一种情况必须改代码：新版微信把界面改成完全不暴露节点（报告里节点树只剩一两行）。
+那时的处理方式见第九条最后一段。
+
+
+八、打包成 exe（单文件版）
+--------------------------------------------------
+先清掉旧的 dist 和 build，然后：
+
+单文件版（约 45.5 MB，一个 exe 解决；1.4.2 起只发这个包）：
+  python -m PyInstaller --noconfirm --clean --onefile --windowed ^
+    --name WeDingChatHelper --icon 微钉助手.ico --version-file version_info.txt ^
+    --add-data "uia_gen;uia_gen" --add-data "微信.png;." --add-data "支付宝.png;." ^
+    app_pyside.py
+（微信.png / 支付宝.png 是关于页「打赏作者」的收款码，v1.5.0.3 起随包内置，
+  交付 zip 里不需要单独放图片）
+
+本次 v1.5 的打包环境（实测可出包，可直接复用）：
+  Python 3.13.3 + PySide6 6.12.0 + PyInstaller 6.22.3 + uiautomation / pywin32 / comtypes
+  产物 WeDingChatHelper.exe 约 45.5 MB，属性里 FileVersion / ProductVersion 均为 1.5.0.3
+  （1.3.9.1：修复设置页新开关说明太长把开关挤出窗口右缘；
+   1.3.9.2：修复钉钉偶发把附件粘成 file:/// 路径文本发出去；
+   1.3.9.3：正文与附件改成两条发；
+   1.3.9.4：附件那条也自动发送，钉钉浮层自动点「直接发送」；
+   1.3.9.5：附件回车留下的换行自动清掉；
+   1.3.9.6：助手日志改成可在设置里开关；
+   1.3.9.7：修好「现在显示它」点不出来；
+   1.3.9.8：修好快捷条字号滑块；删掉「补上默认常用短语」按钮；
+   1.4.0.0：快捷条新增主面板显示/隐藏按钮，两窗永不同时消失；
+   1.4.1.0：双开共享数据并入 1.4 线（本机设置.json + 共享数据目录），
+            两边共用一份话术库；
+   1.4.2.0：双开改成一键开关（自动复制 2 号 exe、自动对调微信/钉钉、
+            自动起停；2 号的锁/日志/唤醒/本机设置按 _2 后缀隔离）；
+   1.4.2.1：图标重制：新 图标.png（去白边、透明底）用 Pillow 生成
+            六尺寸 微钉助手.ico（256/128/64/48/32/16）；
+   1.4.3.0：托盘常驻：主面板「收起」进系统托盘 + 右键菜单
+            （显示主面板 / 打开设置 / 显示快捷条 / 退出）；
+   1.4.3.1：修托盘发布包无图标：新增 app_qicon()，没有 ico 文件就从
+            exe 资源取图标；交付包从此带 微钉助手.ico；
+   1.4.3.2：解除 1.4.0 的「两窗不同时消失」限制：主面板收起时
+            快捷条 × / Esc 照常可关，托盘是可靠唤回入口；
+   1.5.0.0：跟随活动窗口：微信/钉钉切到哪个就自动吸到哪个
+            （0.5 秒防抖，非聊天软件不动，目标缺失时兜底切换）；
+   1.5.0.1：修快捷条短语行黑底：strip_sa 补 viewport 透明样式；
+   1.5.0.2：跟随默认开；删掉手动微信/钉钉切换（当前对接状态行代替）；
+            主面板 Qt.Tool：任务栏不再显示窗口按钮（托盘常驻就够，
+            双开的 2 号保留任务栏按钮便于分辨）；
+   1.5.0.3：移除已过时的双开功能（跟随已覆盖双软件）；两份说明书按
+            「由来/安装/版本/上手/功能/免责」重构；关于页新增
+            「打赏作者」（微信/支付宝收款码随包内置））
+
+注意：--onefile 的产物是 dist\WeDingChatHelper.exe（1.4.2 起只发单文件版，不再提供目录版）。
+
+打包必须带 --add-data "uia_gen;uia_gen"，否则客户机上 comtypes 生成不了 UIA 接口，
+微信节点一个都读不到（界面会一直显示占位值）。
+
+如果要在打包时排除 comtypes.gen，只有一种写法有效：
+必须同时改 comtypes.client.gen_dir 和 comtypes.gen.__path__，只改一个没用。
+
+
+九、已知的坑（都是我踩过的，别再踩）
+--------------------------------------------------
+1. 【历史坑，已解决】旧版单文件 exe 放在中文路径会弹
+   「Could not create temporary directory!」，界面出不来；
+   uiautomation 也会读不到节点。v1.5 系列实测中文路径已无问题，
+   这一条仅作为历史记录保留——遇到旧包报此错，换新包即可。
+2. 微信进程同时挂着 5 个窗口，其中
+   Qt51514WxTrayIconMessageWindowClass（1920×1023、完全隐藏）面积比主窗还大。
+   旧逻辑按「面积最大」选窗 → 选中它 → ShowWindow 强显 → 弹出空白微信窗 → 关掉就闪退。
+   现在 find_hwnd 只认「可见」或「IsIconic」的窗口，并跳过类名含 MessageWindow 的窗。
+3. VerQueryValueW 第一个参数必须 ctypes.cast(buf, c_void_p)，
+   直接把 create_string_buffer 传进去会返回 0（版本号读成空）。
+4. _proc_exe 只返回文件名（小写），读 exe 版本号要用 _proc_path 拿完整路径。
+5. 3.x 老微信（3.8/3.9）进程名是 WeChat.exe，界面是老式控件，
+   输入框常常没有 AutomationId，这时那格要填类名（如 RichEdit / ChatInputField）；
+   发送按钮常叫「发送(S)」而不是「发送」，对不上会自动退回车发送。
+6. 别用 Start-Process 启动自己调试，会占着前台等；用
+    python -c "import subprocess; subprocess.Popen([r'...\WeDingChatHelper.exe'], cwd=r'...', creationflags=0x8|0x200)"
+7. SetWindowPos(自己, 微信hwnd, …) 会把自己排到微信下面，要压在上面得用 GW_HWNDPREV。
+8. 全局内存分配 GlobalAlloc/GlobalLock 必须设 restype=c_void_p，否则 OverflowError。
+9. 自绘提示浮层别忘了 raise_()，Qt 里后加的兄弟控件会盖住先加的。
+10. ★ 微信 4.1.x 起界面树「消失」不是节点改名，是 Qt 无障碍门控没开。
+    症状：主窗 UIA 树只剩 Qt51514QWindowIcon 下两个 Pane（一个 1×1 的
+    Weixin、一个占满全窗的 MMUIRenderSubWindowHW），输入框、发送按钮、
+    好友名全部「没找到」——诊断报告.txt 里的样子（2026-11-22 客户机
+    微信 4.1.11.52 就是这么报的）。
+    原理：微信进程里有个 Qt 无障碍 active 字节，启动时系统没开读屏标志
+    它就是 0，QAccessible 收到 WM_GETOBJECT 也不物化 mmui 控件树。
+    解法：WxGate 在 Weixin.dll 里按字节码模式扫出这个字节的 RVA，
+    WriteProcessMemory 热写为 1，树立即物化（mmui::MainWindow），
+    节点名一个都不用改（chat_input_field / current_chat_name_label 照旧）。
+    机制参考 wechatauto-replica（Apache-2.0）。几个要点：
+    · 扫描按 DLL 身份（版本目录+大小+mtime）落盘 wxgate_rva.json，
+      197MB 实测约 2 秒，之后零扫描；微信重启后 byte 归零，秒级重写
+    · 写完必须用「mmui:: 控件是否出现」回读校验，候选写不中要还原原字节
+    · 全失败才设 SPI_SETSCREENREADER（系统级开关，别当常规手段）
+    · 4.x 的 AutomationId 会变成点分路径（如 top_content_h_view…
+      .current_chat_name_label），匹配用「包含」而不是全等；输入框的
+      Name 是「会话名 + 按住鼠标 语音输入文字」占位尾巴，当好友名用时
+      要剥掉（_CHAT_TAIL_RE）
+    · 安全软件可能拦 WriteProcessMemory，客户机上要放行 WeDingChatHelper.exe
+11. ★ 钉钉对接（1.2.0 起）：差异全在 TARGET_DEFS 表里，其余代码只看 target_def()。
+    · 钉钉主窗常年带 WS_EX_TOOLWINDOW（不在任务栏只在托盘），微信版 find_hwnd
+      恰恰按 TOOLWINDOW 过滤假窗口——钉钉版必须去掉这条过滤，改按「类名 Qt5*
+      前缀 + 标题 钉钉/DingTalk」识别，托盘窗 CTrayUIMgr 不是 Qt5 前缀自然排除
+    · 钉钉 UIA 树默认完整暴露（根节点 DtMainFrameView），不需要 WxGate 热激活，
+      ensure() 里按目标短路直接返回 True
+    · 节点锚点：输入框 im_chat::InputRichTextEdit（aid 尾段 textEdit）、
+      发送按钮 Name=「发送(S)」（QPushButton/sendButton）、
+      会话名在 dtbiz::im::ChatHeadView 下的 title_label；
+      没开会话（欢迎页）时读不到会话名是正常现象
+    · ★ input_field 第一层 aid 匹配必须先限定 Edit/Document 类型：钉钉树里
+      aid 含 textEdit 的父容器（textEditWidget，QWidget）会先被 BFS 命中，
+      不限类型就定位到容器上（读不到 Value、点中心点位置也偏）
+12. ★ 点 × 收进托盘 ≠ 真退出（1.3.1 修复）：钉钉/微信点关闭按钮是
+    「主窗销毁 + 进程转后台」——实测钉钉主窗 hwnd 会换、全部窗口隐藏但
+    进程还挂着几十个窗口；真退出才是窗口一个不剩。这两种状态 find_hwnd
+    都返回 0，必须用 WeChatLink.target_alive()（按顶层窗口反查进程）区分：
+    在托盘 → follow_wx_visibility 跟着隐藏（和最小化同一待遇）；
+    真退出 → 保持显示（老设计：藏起来用户就没入口了）。
+    两个配套状态：_seen_target（本次运行见过目标可用才跟随隐藏，首次
+    启动时目标在托盘则保持显示，避免「双击没反应」）；_wake_override
+    （用户双击 exe 唤醒后豁免自动隐藏，目标回到桌面时自动解除）。
+    真机 10/10 验证。
+    · ★ find_hwnd 钉钉分支里用了 title 变量但忘定义，NameError 被 except 吞掉，
+      表现就是「所有窗口全部跳过、hwnd=0」——编译抓不到，真机回归才抓到；
+      钉钉/微信两分支共用 cb 时，新增变量一定要检查两边都定义了
+13. ★ 崩溃要能定位（1.3.3）：v1.3.2 在 2026-11-24 早上连续 5 次 0xc0000374
+    （堆损坏，故障模块 ntdll），几十秒内自己消失、无任何痕迹。加了三层日志：
+    · log_boot：启动写环境（版本/路径/库/目标），并对比上次日志尾巴——
+      上次有 start 没写 exit normal，就是崩溃或被强杀，记一笔 warn
+    · _beat 每分钟心跳：内存 / wx_tick 次数与平均耗时 / 当前窗口好友。
+      崩溃前最后一条心跳的 mem 和 avg 就是案发现场快照
+    · 关键路径埋点：gate 扫描与写字节结果、发送各步成败、>800ms 慢轮询。
+      日志超 2MB 自动轮转成 助手日志.old.txt
+    另一个同日事实：微信夜里升到 4.2.0.53，崩溃与新版微信首次扫描时间
+    高度重合，但未证实因果——拿到下一次崩溃的日志再下结论。
+    （使用说明同步写了：托盘里的微信/钉钉界面树为空 → 认不到输入框，
+    属正常限制，非故障。）
+14. ★ 模态窗口压住子工具窗（1.3.4 修复）：编辑话术点「表情」，表情库
+    出现在编辑窗下层、点不了。根因是 EmojiPicker(self, ...) 传了父窗口，
+    但 RoundDialog.__init__ 的 super().__init__() 没接 parent——参数被静默
+    丢弃，表情库实际是个无父窗口；而 ScriptDialog 是模态（setModal(True)），
+    Windows 会把模态窗保持在顶层、拦截无亲缘窗口的点击，表情库就被压住。
+    修法：RoundDialog 加 parent 形参真正传给 QDialog；open_emoji 里把
+    表情库摆在编辑窗旁边（先左后右、都放不下才屏幕居中），不盖内容框；
+    重复点按钮只置顶不重建。无头测试 4/4（父子关系/位置/复用/插入回调）。
+    教训：基类构造器吞参数这种错编译器抓不到，凡“传了 parent”的调用链
+    都要确认最底层真的收到了。
+15. ★ 分类排序（1.3.5）：分类表本来就带 [排序号]（新分类取 MAX+1 追加），
+    只是从来没给过用户改它的入口。实现：
+    · store.reorder_category(cid, seq)：先腾位置再落座，全部重编号为
+      0..n-1（不产生空洞，主界面/快捷条/搜索结果三处都是 ORDER BY 排序号）；
+      seq 越界自动钳制
+    · 交互双保险：CategoryRow 上下拖拽（拖过一行高 56px 触发一次换位）
+      + 右键菜单上移/下移；单纯点击选中不受影响（拖拽阈值内不触发）
+    · 排序后三处同步刷新：回复窗 load_categories、主窗 reload_all、
+      快捷条 reload（新加：refresh_chips + 在搜状态重刷列表）
+    无头测试 7 项全过（换位/还原/双向钳制/界面链路/拖拽阈值），
+    测试用临时库隔离，不动真实数据。
+16. ★ 插入式拖拽（1.3.6）：逐级换位没法一次沉底，重写为标准插入拖拽：
+    · CategoryRow 只当「发起者」：拖过 7px 阈值后把 (cid, name, 全局y)
+      上报给容器，自己不再换位；源行画成半透明
+    · ReplyWindow 接管全过程：CatDragGhost 顶层胶囊浮块跟鼠标，
+      _drop_index_at 按行几何算落点（上半插前/下半插后，栏外铂头尾），
+      目标行上缘画 2.4px 黑线；eventFilter 盯全局——拖出滚动区照样跟、
+      松手落位、Esc 取消
+    · 落位写库复用 reorder_category（列表重建 + 三处同步刷新）。
+    经验：拖拽中途绝不能重建行控件（鼠标事件会丢），所以拖拽期间
+    只改视觉状态不 load_categories，落位才重建。
+    无头测试 9 项全过（落点上下半/栏外钳制/沉底/回顶/等价/浮块/Esc）。
+17. ★ 事件路由看清接收者（1.3.7）：v1.3.6 的拖拽"松手不落位、胶囊不消失，
+    点一下空白处才生效"。根因两连：①Qt 按下后隐式抓取，拖动与松手事件
+    全部送回最初按下的那一行——而全局过滤器只装在窗口自己身上，行的事件
+    根本不经过它，松手时谁都没提交；②行的 mouseReleaseEvent 见到
+    _drag_started 就 return，把"拖拽结束"吞掉了。修法：行加 on_drop
+    回调，松手时主动上报容器落位（主路径）；过滤器改装在 QApplication 上
+    兑底（Esc/拖出窗口后松手也接得住）；拖拽中压掉新按下与右键菜单；
+    二次提交由 _drag_cid 置 None 自然防重入。顺手修复插入线
+    QPointF 未导入（在 QtCore，不在 QtGui）。
+    教训：事件过滤器只看得到装在谁身上的事件；子控件才是接收者时
+    装在父窗口上＝聋子。真实事件流回归（按→拖→松）6/6。
+18. ★ 话术拖拽排序（1.3.8）：每个分类下的话术也能拖动换位置，交互与上面
+    分类那套完全一致（同一条 7px 阈值、同一个胶囊浮块、同样的插入黑线、
+    松手落位、Esc 取消、右键上移/下移兜底）。实现分两层：
+    · 数据：分类数据表补 [排序号]（老库 init 时 ALTER 并按「分类内原编号」
+      回填 0..n-1，升级后看到的先后与升级前一模一样）；add_script 取本分类
+      MAX+1 追加；scripts / all_scripts 全部 ORDER BY 排序号；新增
+      store.reorder_script(sid, seq)，与 reorder_category 同构——只在所属
+      分类内腾位落座、重编号 0..n-1，越界钳制
+    · 界面：新类 ScriptRow(QFrame) 替换原来的 make_row 卡片，外观原样保留
+      （标题/正文/附件标签/编辑删除按钮都不动），只额外接管鼠标：
+      label() 本来就设了 WA_TransparentForMouseEvents，事件直达卡片；
+      两个图标按钮自己吃点击，不会误触拖拽。ReplyWindow 复用
+      CatDragGhost 与 eventFilter，用 _drag_sid / _drop_sat 与分类的
+      _drag_cid / _drop_at 互斥。落位后 render_scripts 重建列表，并
+      owner.reload_all + 快捷条 reload（主界面话术列表、快捷条、搜索结果
+      顺序同步）。搜索框有字时禁用拖拽（显示的是筛选子集，序号对不上全量）
+    · 顺手修复：QMenu 从来没在 import 列表里，分类右键菜单一按就
+      NameError；加了 QMenu 导入后分类和话术的右键上移/下移才真正可用
+    数据层无头测试 12 项、无头界面回归 9 项全过（迁移/换位/钳制/落点/
+    筛选禁用/Esc/分类拖拽未受影响），测试用临时库隔离，不动真实数据。
+19. ★ 新话术落顶 + 时间正反序开关（1.3.9）：需求是「最新加入的显示在最上层」，
+    同时不能废掉 1.3.8 的手动拖动。做法：排序号仍然说了算，开关只决定
+    新话术插在哪里。
+    · 配置 script_order_new_first（默认 1=按时间反序）：add_script 插入前先
+      把本分类所有排序号 +1，新行拿 0（最新在最上）；=0 时仍取 MAX+1 排最后。
+      旧条目之间的相对顺序不变
+    · store.reorder_scripts_by_time(desc)：切换开关时全库每个分类按 [编号]
+      （创建先后）重编号 0..n-1；desc=True 最新在上，False 最早在上。之后
+      拖拽照旧有效（reorder_script 不受开关影响）
+    · 设置 → 回复窗口 →「右侧话术」卡片顶部加开关，回调
+      on_script_order_toggle：写配置 → 全库重排 → apply_ui_settings（回复窗、
+      主窗）→ 快捷条 reload
+    · ensure_favorites 补完默认短语后按正序重排一次，否则反序模式下会被插成倒序
+    · 升级兼容：老库升级后不动任何已有排序号，用户原来看到的顺序不变；
+      反序只作用于「以后新加的」与「自己切开关的那一刻」
+    无头测试：数据层 9 项（默认值/落顶/正序落尾/双向重排/重排后拖动/连续号）
+    + 界面 7 项（开关默认与点击/两向重排/新增落顶/其余顺序不变/拖拽仍可用/
+    筛选禁用）全过。
+    1.3.9.1 修订：设置页的说明行不换行，长文案会把右侧开关挤出窗口外
+    （客户实测发现）。改法：说明行只留短句，详细解释放到下方
+    setWordWrap 的小字提示里；host 宽度回归视口宽，开关回到可视区。
+20. ★ 钉钉偶发把附件粘成路径文本（1.3.9.2）：快捷回复带附件时，钉钉
+    （Chromium 内容区）偶尔不认剪贴板里的 CF_HDROP，把它当纯文本粘成
+    「正文 + file:///D:/…/xxx.exe」，随后按原流程直接发送，对方收到的
+    是一串路径；再发一次又正常。
+    · 根因：粘贴后只等 820ms 就检查输入框并发送，没分辨「文件卡片」
+      与「路径文本」
+    · 修法：文件粘贴等待延长到 1000ms；粘贴后检查输入框值，出现
+      file:// 就判定失败——清空（全选+删除）→ 重贴正文 → 重贴文件，
+      最多 3 次；仍失败则清空、文件留在剪贴板、提示手动 Ctrl+V，不发送。
+      发送前 send_step 再加一道拦截，任何情况下都不把 file:// 发出去
+    · 顺带：粘贴/前台/草稿相关提示里的「微信」改成按对接目标取词
+      （钉钉用户不再看到微信字样）；纯附件话术输入框无文字时不再误报
+      「粘贴失败」，改为提示「看到附件就点发送」
+    · 已知限制：纯附件（没有正文）话术仍无法自动确认发送成功
+      （文件卡片不产生输入框文本），当前是提示用户手动点发送
+    无头测试 4 项（首粘坏→重试成功且未发路径/连续坏→拦截+手动提示/
+    正常不受影响/纯附件不误判）全过，测试不碰真实剪贴板与键盘。
+21. ★ 正文与附件分条发送（1.3.9.3）：之前快捷回复「正文 + 图片」一次
+    粘贴一次发送，钉钉（Chromium 富文本）把图片当内联图片插进文字流，
+    整条发出去就是图文混排，图片夹在文字中间；微信的输入框把图片当独立
+    附件，看起来是分开的。两端的差别在编辑器，不在附件位置。
+    · 改法：_run_send 先把 steps 拆成「文字段」「附件段」两个段
+      （t_steps / f_steps），有文字也有附件时分两段；每段走原来的
+      粘贴 → 发送流程，一段确认发出（输入框清空）后才粘贴下一段
+    · 文字段：仍用 field Value 判断发送是否成功（与原来一致）；失败就
+      不继续发附件，避免只发了一半
+    · 附件段：图片/文件不产生输入框文字，改成看发送按钮 IsEnabled——
+      不可用说明附件没粘上，不发送、把文件留在剪贴板并提示手动 Ctrl+V；
+      可用就按发送方式点按钮，等 1100ms 视为发出
+    · 路径文本拦截（1.3.9.2）保留；分段后附件段重试只需重粘文件，
+      不再重粘正文（正文已是单独一条）
+    · 纯文字、纯附件仍然只发一条（纯附件以前不自动发，现在会发）
+    无头回归 6 项全过（文字+附件两条/首粘坏重试后仍两条/附件连坏时
+    文字照发、附件不发且不发出路径/纯文字一条/纯附件一条/文字发送失败
+    不误发附件），测试打桩剪贴板与键盘，未接触真实窗口。
+22. ★ 附件段自动发送（1.3.9.4）：1.3.9.3 拆成两条后，文字那条能自动发，
+    附件那条却停在钉钉的「发送给 XXX」确认浮层里等人手动点。
+    · 根因：钉钉粘贴文件/图片不进聊天输入框，而是弹一个独立顶层窗口
+      （浮层），按钮叫「直接发送」；主输入框的「发送(S)」是置灰的。
+      原来的 send_button(root) 只在主窗口树里找「发送(S)」，找不到就
+      空转，却仍把这段当成已发
+    · 新增 WeChatSender.file_send_button(root)：先主树找「直接发送」，
+      再把目标进程每个窗口翻一遍（参照 input_field_any 的 EnumWindows）；
+      浮层窗口内允许匹配「发送」/「发送(S)」，主窗口不放宽，避免误点主按钮
+    · 附件段 send_files_step：只在发送方式选「按钮」时才点屏幕（钉钉
+      「直接发送」浮层或主发送按钮）；自动 / 回车 / Ctrl+回车一律只用键盘
+      ——附件的标准发送键是普通回车，Ctrl+回车只对文本消息有效，所以
+      这些方式下附件段先补回车、不行再试一次 Ctrl+回车，不移动鼠标。
+      每轮 1.1s 后用「浮层是否还在 / 主按钮是否还亮」判断是否发出；
+      全试完仍待发就提示手动，不静默当真
+    · 1.3.9.2 的路径文本拦截、1.3.9.3 的两条发送均保留
+    无头回归 9 项全过（按钮/回车两种方式、浮层自动点、浮层禁用提示、
+    首粘坏重试、连续坏、纯文字、纯附件、文字失败不误发附件）。
+23. ★ 附件回车留下的换行（1.3.9.5）：附件用回车发出后，钉钉有时在主输入框
+    里留下一个换行，用户再打字就从第二行开始。
+    · 根因：回车提交附件时同一个键也会落到主输入框，末尾多个 \n；
+      1.3.9.4 没有清理，而且这个残留可能让某些版本把发送按钮重新点亮，
+      files_pending 被误判成「附件还没发出」，再多按一轮键
+    · clean_leftover_blank(done)：只在读到「非空但全是空白/换行」时才动作；
+      有正文字（可能是用户刚打的）直接跳过，绝不误删。清理只用键盘
+      （Ctrl+A+Delete），200ms 后回读验证，没清掉才点一下输入框焦点重试
+      一次；无论成败都回调 done，不阻塞流程
+    · 时机：放在 send_files_step 判断 files_pending 之前（step>0 时先清理
+      再判断）；钉钉浮层「直接发送」路径不经主输入框，无残留，不受影响
+    · 文字段（send_step 的通用路径）不清理——文字发送后有字本来就该有
+    无头回归 11 项全过（新增：残留换行自动清掉、输入框回到空；
+    附件发出后用户已打字时绝不清掉用户内容）。
+24. ★ 助手日志开关（1.3.9.6）：日志原本无条件写，每次运行都会在软件根目录
+    生成 助手日志.txt，用户希望能在设置里控制。
+    · 配置表新增 log_on（默认 "1"），写进 store.CONFIG_DEFAULTS，老库 init
+      时自动补上，升级后默认仍开
+    · write_log（已上移到文件顶部）第一行判断 log_enabled()，关掉直接 return；
+      log_enabled 内部缓存 _LOG_ON，读配置失败（库还没 init）时先按开处理，
+      init 后第一次调用就缓存真实值；set_log_enabled 拨开关即写配置、更新缓存
+    · main 里 store.init() 提前到 log_boot() 之前，否则启动那条日志读不到开关
+    · _pin_comtypes_cache 的 note() 原来直接 open 写文件，改为走 write_log，
+      日志关掉后连初始化告警也不会落盘
+    · 设置 → 常规参数 新增「记录助手日志」卡：开关 + 当前路径/大小 +
+      「清空现有日志」（删 助手日志.txt / 助手日志.old.txt，ConfirmDialog
+      二次确认）；附件目录页里那一行的说明同步更新
+    无头回归：开关默认开、关闭后 write_log 不落盘、重新打开立即恢复、
+    启动日志受控、清空按钮删两个文件、界面开关状态回读。
+25. ★ 「现在显示它」点不出来（1.3.9.7）：快捷条右上角 × 会把总开关 quick_on
+    置 0 并隐藏窗口；这时设置页的「现在显示它」直接调 open_quick()，而它
+    第一行就是「quick_on != 1 → toast 已在设置里关掉 → return」，所以按钮
+    永远点不出来，只剩主窗底部一行红字。
+    · 新增 MainWindow.show_quick_now()：先看 quick_on，为 0 就先写 1，并
+      setting_win.sync_quick_switch() 把设置页开关摆正，再 open_quick；
+      只有确实是从关到开且窗口真显示了，才提示「快捷回复已重新打开」
+    · 设置页按钮改连 show_quick_now（原来直接连 open_quick）
+    · on_quick_on_toggle(True) 去掉「quick_show==1 才显示」这个多余条件：
+      用户主动打开总开关就立刻显示；「启动时显示」只管下次启动
+    · 快捷条 × 关闭、总开关关闭时仍然隐藏（行为不变）
+    无头回归 10 项全过（× 关掉→按钮点开→开关同步→可见；quick_show=0
+    打开总开关也显示；关总开关仍隐藏）。
+26. ★ 快捷条字号滑块无效（1.3.9.8）：quick_fs 的 slider_block 写成
+    ("quick_fs", 11, 9, 18)，而 slider_block 默认 half=True（滑块值除以 2
+    存 0.5 精度）。其它字号滑块范围都是「真实值 ×2」（如 12 → 16..40），
+    只有这一处漏乘：11 被钳到 18 显示成 9.0，可调范围实际只有 4.5~9 px，
+    永远小于默认 11 → 拖起来看着没反应。修成 18..36（9~18 px）。
+    另外原来只有 sliderReleased 才落库，松手事件被 ScrollArea 拖拽手势
+    吞掉就完全不保存（用户库里 quick_fs 仍是 11 就是证据）。改为
+    valueChanged 时若 isSliderDown 启动 350ms 单次 QTimer，停顿即提交；
+    sliderReleased 仍立即提交（on_commit 先 stop 定时器，幂等）。
+    · 大字号副作用：refresh_chips 原来按固定 78px 估算能放几个短语，
+      18px 方块宽 88~124，最后一个会露半个。改成按 QuickChip 真实宽度
+      逐个累加，放不下就停；_chip_avail 优先用滚动区视口宽，未布局时
+      用窗口宽-160 估算，两者取小
+    · 删除 设置 → 快捷回复 → 常用短语 的「补上默认常用短语」按钮及
+      restore_favorites（无实际用途；ensure_favorites 在快捷条/启动时
+      已经会自动补默认短语）
+    无头回归 13 项全过（范围 36/默认 22、拖动 350ms 自动落库 15、松手 17、
+    QuickChip 字号同步、18px 方块不溢出、恢复 11、按钮已删）。
+27. ★ 主面板显示/隐藏按钮（1.4.0.0，大版本）：快捷条右上角眼睛和 × 中间
+    新增一枚图标按钮，主面板可见时是 ChromeMinimize（一短横）→ 点了把
+    主面板收起、只留快捷条贴在微信底部；主面板隐藏时变 ChromeMaximize
+    （方框）→ 点了唤回并贴回微信旁边。核心约束：两个窗口绝不同时消失。
+    · MainWindow.toggle_main_hidden()：hide/show 主面板，写日志
+      （main panel hidden/shown from quickbar），show 后 force_wx_refresh
+      立即重贴，并 sync_quickbar_main() 同步快捷条角标
+    · QuickWindow.sync_main_hidden()：按主面板可见性换图标 + 把 ×
+      setEnabled(False)（icon_btn 补了 :disabled 灰色样式）；user_close
+      双保险：主面板隐藏时点 × 只提示不关闭，不写 quick_on
+    · QuickInput 的 Esc 同理：主面板隐藏时不再收起快捷条（展开态会给提示）
+    · dock_tick 原来开头「主窗不可见就 return」，主面板收起后快捷条会
+      失去贴边跟随——改成只跳过主面板自身的 dock_to_wx，快捷条继续
+      按微信窗口 dock
+    · follow_wx_visibility：微信从托盘回来时，若主面板是用户收起的
+      （hid_by_wx=False 且不可见），只把快捷条放回原位、主面板保持隐藏；
+      主面板随微信恢复显示的分支照旧 sync
+    · check_wake（双击 exe 唤回）也 sync；微信托盘时两个窗口照旧一起藏
+      （跟随逻辑不变，微信回来一起回来）
+    无头回归 25 项全过（隐藏/唤回/图标切换/× 禁用与恢复/Esc 保护/
+    托盘跟随/微信回来只恢复快捷条/隐藏时贴边跟随主面板不动/唤醒同步），
+    微信窗口全程打桩，不碰真实微信；真实渲染截图验证三图标
+    （眼睛/短横或方框/灰叉）间距无重叠、禁用态变灰。
+
+
+28. ★ 双开共享数据移植到 1.4 线（1.4.1.0）：1.3.10 是「1.3.9.5 + 双开」
+    的未打包中间态，未发布，直接放弃；把双开改动并回 1.4.0.0 主线，
+    代码点与 1.3.10 完全一致：
+    · store.py：LOCAL_CFG_NAME / LOCAL_KEYS（12 个实例私有键）、
+      本机设置.json 读写、_locate 的 data_dir 共享分支、_conn timeout=8、
+      init 跳过私有键、config 升级兼容回退、set_config 写本地、
+      shared_data_dir / set_data_dir / clear_data_dir
+    · app_pyside.py：_exe_base()（锁、唤醒、日志、wxgate_rva.json 跟 exe
+      目录走，双开互不顶掉）、设置→危险操作「双开共享数据」卡
+    · 1.4.0 的 log_on 日志开关保留（开关仍存共享库，日志文件跟 exe 走）
+    · 实例私有键：wx_target / wx_process / wx_name_node / wx_input_node /
+      wx_send_btn / wx_send_method / wx_send_on / wx_send_attach /
+      quick_on / quick_show / quick_close / quick_phrases
+    测试：双开共享 6 项、升级兼容 3 项、设置卡 UI 全过
+    （沿用 1.3.10 的 test_shared_data / test_upgrade_compat / test_share_card，
+    store.py 指向 1.4.1 源码）。
+29. ★ 双开改成一键开关（1.4.2.0）：1.4.1 的「复制文件夹 + 选共享目录」对用户
+    太啰嗦，改成设置里的一个开关（微信 ↔ 钉钉自动对调）：
+    · 实例后缀 store._instance_suffix()：2 号 exe（文件名以 2 结尾）用 "_2"，
+      锁 微钉助手_2.lock、日志 助手日志_2.txt、唤醒 助手唤醒_2.txt、
+      本机设置_2.json 全部跟后缀；1 号保持原名（老用户升级无感）
+    · 打开开关（SettingWindow.on_dual_toggle → start_dual()）：
+      1) 2 号不存在、大小不同或 MD5 不同 → 覆盖复制（旧 2 号在跑先停）；
+      2) 读 1 号 wx_target，把 2 号本机设置写成另一半（微信 ↔ 钉钉，
+         四项参数取 TARGET_DEFS 默认值）；1 号用了老共享目录则同步 data_dir；
+      3) QProcess.startDetached 启动 2 号；dual_on=1 写 1 号本机设置
+    · 关闭开关：弹确认「将关闭已双开的2号实例，确认后结束2号进程，文件保留
+      便于复用」→ 按完整路径枚举 WeDingChatHelper2.exe 进程
+      （EnumProcesses + QueryFullProcessImageNameW）TerminateProcess，文件保留
+    · 1 号启动时 maybe_start_dual_on_boot()：dual_on=1 且 2 号存在且没在跑 →
+      自动拉起；2 号读 本机设置_2.json 没有 dual_on，不会递归
+    · 设置页双开卡：1 号显示开关 + 状态行（2 号文件在不在/跑没跑/对哪个目标）；
+      2 号只显示说明，不给开关
+    · 隐藏测试钩子 --dual-test / --dual-test-off（同 --shot，开发用）：
+      exe 目录写 dual_test.txt / dual_test_off.txt
+    实测（打包后，offscreen）：打开 → 2 号生成（45.49MB 同版本）、
+    target2=dingtalk、2 号进程起来；2 号日志 start v1.4.2 base/db 同 1 号
+    （共享）、target=dingtalk；关闭 → stopped=2、pids=[]、文件保留；
+    1 号正常启动 → 日志「dual auto-start WeDingChatHelper2.exe ok=(True,pid)」，
+    2 号被带起。
+    踩坑：PowerShell 5.1 的 Start-Process -Wait 会连整个子进程树一起等，
+    测 --dual-test 时被 2 号挂住而超时——测试脚本里别用 -Wait。
+
+
+30. ★ 托盘常驻（1.4.3.0）：主面板顶部第四个导航按钮从「关闭」改成「收起」，
+    点它不再退出程序，而是最小化到系统托盘：
+    · TrayController（main() 里 win.tray = TrayController(win, app_icon_path())）：
+      QSystemTrayIcon + 右键菜单「显示主面板 / 打开设置 / 显示快捷条 / 退出微钉助手」；
+      单击图标 = 显示/收起切换，双击 = 显示；菜单对象挂在 self.menu 防回收
+    · MainWindow.minimize_to_tray()：记住快捷条是否开着（_tray_quick），
+      快捷条和主面板一起 hide，写日志；不发 hid_by_wx（主动收起，不等于被目标
+      藏），置 _wake_override=True 防看门狗马上把窗口弹回来；
+      首次收起弹托盘气泡提示（TrayController.notify）
+    · show_from_tray()：恢复显示 + sync_quickbar_main + force_wx_refresh，
+      收进托盘前开着快捷条的话一并还原；open_settings_from_tray() = 先唤回再开设置
+    · do_close() 保持真正的退出逻辑，只从托盘菜单「退出」调用；退出前先
+      tray.hide()，避免任务栏留幽灵图标
+    · 另一个遗留：原使用说明里写了「双击托盘图标唤回」，但代码从没实现过
+      托盘图标，这次算是把这句话兑现了
+    无头回归 5 项全过（收起隐藏 / 唤回显示 / 菜单四项齐全 / 托盘开设置 /
+    单击切换）；offscreen 下 isSystemTrayAvailable()=False 属正常，
+    真机桌面显示不受影响。
+    1.4.3.1 补坑（用户真机实测）：发布包原来不带 微钉助手.ico，
+    app_icon_path() 返回空 → 托盘拿空图标、Windows 不显示；点「收起」后
+    窗口确实收进去了，但没图标可点，看起来就像退出了。修：app_qicon()
+    先读 ico，读不到就 QFileIconProvider 从 exe 资源里取（exe 自带图标）；
+    交付包也从此带上 微钉助手.ico。
+    真机 E2E（2560x1080）：纯 exe 目录（不带 ico）图标也能正常注册；
+    Win11 默认把新托盘图标折叠进任务栏 ∧ 隐藏区，点开后的第一行第一个
+    就是本图标（截图确认）；点收起后进程活着、主窗隐藏（IsWindowVisible=0）。
+    用户把图标从 ∧ 拖到任务栏一次，以后就常驻可见（系统自己记住）。
+31. ★ 解除「两窗绝不同时消失」（1.4.3.2）：1.4.0.0 时没有托盘，
+    主面板收起后快捷条是唯一入口，所以 × 禁用、Esc 拦截、user_close
+    弹提示不关（三处保护）。1.4.3 托盘常驻后这个前提不成立：
+    · sync_main_hidden()：去掉 close_btn.setEnabled(not hidden)，
+      × 始终可点（唤回/收起图标切换逻辑保留）
+    · user_close()：去掉主面板可见性拦截，直接关（写 quick_on=0）
+    · QuickInput Esc：去掉主面板隐藏分支，统一 self.owner.hide()
+    · 两个窗口都不在时：托盘单击→显示主面板；右键菜单「显示快捷条」
+      → show_quick_now 自动拨开总开关再显示（链路原有，无需改）
+    无头回归 4 项全过（主面板隐藏时 × 逻辑不再拦截 / Esc 直接收起 /
+    关闭后 quick_on=0 / 托盘菜单恢复快捷条）。
+    教训（差点出大事）：本轮改使用说明时 multiedit 的 oldString 把
+    不相邻的两段拼在一起，工具竟替换成功，中间《三~九》节约 118 行
+    被吃掉；从 1.4.3.1 交付 zip 里提出完整 使用说明.txt 覆盖回源码
+    目录后重改。以后改文档：先 read 相邻段落、每个 edit 只碰一小段。
+
+
+32. ★ 跟随活动窗口（1.5.0.0，大版本）：微信、钉钉都开着时按前台活动窗口
+    自动切目标，不再固定只盯一个：
+    · target_of_exe(exe)：weixin.exe/wechat.exe → wechat，dingtalk.exe →
+      dingtalk，其它 None；apply_target(app)：写 wx_target + 四项默认参数
+      （与设置页 on_target_switch 同款逻辑）
+    · MainWindow.follow_foreground(app)：watch_foreground 每 300ms 拿前台窗口，
+      属于聊天软件且不同于当前目标 → 0.5 秒防抖（_follow_pending/
+      _follow_since）稳定后才切；切时 apply_target + 日志 follow switch -> X
+      + wx_hwnd 重找 + force_wx_refresh；非聊天软件直接忽略、窗口不动
+    · follow_pick_target()：wx_tick 每 2.5s 兜底——当前目标没窗口（没开/
+      收托盘），另一半有窗口就切过去（WeChatLink.find_hwnd(target=other)
+      探测，proc_names(target=) 同步支持）；切完下一轮 follow_wx_visibility
+      自然把被藏的主窗重新贴到新目标旁
+    · watch_foreground 前置条件从「主窗可见」放宽为「主窗或快捷条有一个
+      可见」；topmost 块仍只在主窗可见时跑
+    · 设置 → 危险操作 → 对接参数 新增「跟随活动窗口」开关
+      （wx_follow_active，共享配置、默认关）
+    无头回归 7 项全过（目标反查大小写 / 切配置五项 / 防抖 0.5s /
+    非聊天忽略 / find_hwnd(target) 不炸 / 设置页开关 / 开关落库）。
+    真机（本机微信未开、钉钉在跑，开跟随启动）：日志出现
+    follow switch (fallback) -> dingtalk，主窗自动贴到钉钉左侧；
+    微信↔钉钉来回切的实时跟随需两软件同开再验。
+
+
+33.5 ★ 快捷条短语行黑底修复（1.5.0.1）：快捷条短语区用的 QScrollArea
+     （strip_sa）手写样式只设了 "QScrollArea { background:transparent }"，
+     没像公共 scroll_area() 那样补 "QScrollArea > QWidget > QWidget {
+     background:transparent }"，viewport 内层容器在 Windows 上渲染成
+     深色——从老版本起就这样（用户截图才发现），改成白色底色也不覆盖它，
+     这就是「背景颜色改了无效」的原因：那个选项改的是窗口底色，黑条
+     来自另一层。补同样式后短语行透明白底。干净环境实测复现+修复验证。
+
+33. ★ 跟随默认开 + 删除手动切换 + 任务栏隐藏（1.5.0.2）：
+    · wx_follow_active 默认 "1"（store.CONFIG_DEFAULTS）；老库用户
+      显式关过（存了 "0"）的不受影响——只在首次建库时取默认
+    · page_danger 刺掉「微信/钉钉」SegButton 与 on_target_switch()，
+      换成只读的「当前对接」状态行（跟随切换时 build_page 自动刷新）；
+      _apply_target_texts 保留（文案跟随目标换词仍需要）
+    · RoundedWindow 加 tool 参数；MainWindow 单实例 tool=True
+      （Qt.Tool 不逆任务栏按钮），双开 2 号仍用 Qt.Window（两个实例
+      同屏时靠任务栏按钮分辨）。注：Qt.Tool 窗口在 Windows 上
+      不抢 Alt+Tab 列表外，行为与普通窗无异（无父窗时）
+    无头回归 6 项全过（默认开 / 设置页无切换钮 / Qt.Tool 标志 /
+      on_target_switch 已删 / 跟随链路 / 用户显式关闭不被覆盖）。
+
+34. ★ 双开功能彻底移除（1.5.0.3）：跟随模式下单助手已同时管微信+
+      钉钉，双开前提（各要独立窗）不成立，经用户确认移除：
+      · 删：DUAL_EXE_NAME / dual_exe_path / _file_md5 /
+        find_pids_by_exe / terminate_pid / start_dual / stop_dual /
+        maybe_start_dual_on_boot / --dual-test(off) 钩子 /
+        store.dual_enabled / set_dual_enabled / 设置页双开卡 /
+        _dual_status_text / on_dual_toggle；文件清单里
+        WeDingChatHelper2.exe 条目去掉
+      · 留：_inst_suffix()（老用户目录若残留 2 号 exe，启动时锁/日志
+        仍按 _2 后缀分离，不会和 1 号互抢）；store 的本机设置体系；
+        本机设置_2.json 读写函数（不再被主动调用）
+      · 使用说明重构后的结构：软件由来/安装启动/版本记录/十分钟上手/
+        跟随/主面板/快捷条/数据备份/设置一览/FAQ/免责申明（11 节）；
+        「纯英文路径」限制按用户实测撤销（v1.5 已不受路径语言影响）
+       无头回归 6 项全过（双开符号全删 / 设置页无双开有跟随 / Qt.Tool /
+         托盘菜单 / 跟随链路 / 清空数据卡仍在）。另外本轮历次文档版本
+       号统一（源码说明抬头从 1.4.0.0 起一直漏改）。
+
+35. ★ 关于页新增「打赏作者」（1.5.0.3 补充，发布前加）：微信.png /
+       支付宝.png（竖版打赏卡，自带「打赏作者」头与渠道标注）随包内置——
+       _bundled_file(name) 按 _MEIPASS / 脚本目录 / exe 旁边顺序找；
+       page_about 新增卡三：两张码 scaledToWidth(150) 并排居中（白底卡
+       带描边），下方说明「赞助满 10 元及以上进入赞助者名单」；
+       打包命令加 --add-data "微信.png;." --add-data "支付宝.png;."，
+       交付 zip 不再单独带图。GitHub 发布：仓库 shenyun919/
+       WeDingChatHelper（先私有），README + 源码 + 二维码推仓，
+       Release v1.5.0.3 挂 zip。
+       无头回归 3 项全过（bundled 找图 / 关于页出现打赏卡与名单文案 /
+       两张 pixmap 150 宽）；offscreen 截图目视：两码对称完整、大小适中。
+
+
+十、版本与约定
+--------------------------------------------------
+· 作者：恋天（v1.0.0 原创作）／shenyun919（自 v1.1.0 起在原版基础上继续研发）
+  版本：v1.5.0.3　© 2026 恋天、shenyun919 保留所有权利
+  关于页、exe 属性 (CompanyName / LegalCopyright / Comments)、两份说明书与
+  本条已同步共同署名
+· 环境里可以用 D:\wxbuild\venv（本机实测过的独立 venv，
+  Python 3.13.3 + 上述同版本库）直接打包；构建目录建议用纯英文路径，
+  拷源码过去再跑，产物先冒烟再覆盖。
+· v1.5 起中文路径实测可使用（当年「必须纯英文路径」的限制已解除）；
+  使用说明里不再写路径限制。
+· 1.4.2 起只发单文件版（目录版不再提供）：客户拿到一个 exe 加说明书就能用；
+  交付压缩包只放 exe + 使用说明 + version_info，不放作者的 微钉助手.db
+· 数据库里含客户私人备注，任何时候不要把作者的库原样发出去

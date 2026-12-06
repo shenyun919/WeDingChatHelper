@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+*.db
+*.db-journal
+助手日志*.txt
+助手唤醒*.txt
+微钉助手*.lock
+本机设置*.json
+wxgate_rva.json
+build/
+dist/
+*.spec
+WeDingChatHelper.exe
+WeDingChatHelper2.exe
+dual_test*.txt
+诊断报告*.txt
