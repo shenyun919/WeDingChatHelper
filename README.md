@@ -13,6 +13,22 @@
 - 托盘常驻、任务栏零占用；
 - 所有数据只存本机（微钉助手.db），不联网、不上传、不需要账号。
 
+## 📸 软件截图
+
+**主面板贴在聊天窗口旁边 + 底部快捷回复条**（跟随活动窗口，微信 / 钉钉都支持）：
+
+| 贴在钉钉旁 | 贴在微信旁 |
+|:---:|:---:|
+| ![钉钉](screenshots/dingtalk-follow.png) | ![微信](screenshots/wechat-follow.png) |
+
+主面板顶上是好友卡（当前聊的是谁）与备注区；底部窄条即快捷回复条（常用短语 + 搜索即发）。
+
+**设置窗口**（外观、行为、对接参数均可调）：
+
+| 常规参数（发送方式 / 日志） | 快捷回复（开关 / 外观 / 短语） | 危险操作（跟随 / 对接） |
+|:---:|:---:|:---:|
+| ![常规](screenshots/settings-general.png) | ![快捷回复](screenshots/settings-quick.png) | ![危险操作](screenshots/settings-danger.png) |
+
 ## 📥 下载使用
 
 - 到 [Releases](../../releases) 页下载 `微钉助手WeDingChatHelper1.5.0.3.zip`；
