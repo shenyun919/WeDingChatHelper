@@ -25,11 +25,11 @@
 
 ## 📸 软件截图
 
-**主面板贴在聊天窗口旁边 + 底部快捷回复条**（跟随活动窗口，微信 / 钉钉都支持，飞书同理）：
+**主面板贴在聊天窗口旁边 + 底部快捷回复条**（跟随活动窗口，微信 / 钉钉 / 飞书都支持）：
 
-| 贴在钉钉旁 | 贴在微信旁 |
-|:---:|:---:|
-| ![钉钉](screenshots/dingtalk-follow.png) | ![微信](screenshots/wechat-follow.png) |
+| 贴在钉钉旁 | 贴在微信旁 | 贴在飞书旁 |
+|:---:|:---:|:---:|
+| ![钉钉](screenshots/dingtalk-follow.png) | ![微信](screenshots/wechat-follow.png) | ![飞书](screenshots/feishu-follow.png) |
 
 主面板顶上是好友卡（当前聊的是谁）与备注区；底部窄条即快捷回复条（常用短语 + 搜索即发）。
 
