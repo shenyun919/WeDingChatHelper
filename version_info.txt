@@ -2,8 +2,8 @@
 # PyInstaller 用的版本信息：写进 WeDingChatHelper.exe 的属性里
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 5, 0, 3),
-    prodvers=(1, 5, 0, 3),
+    filevers=(1, 6, 0, 0),
+    prodvers=(1, 6, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -15,14 +15,14 @@ VSVersionInfo(
     StringFileInfo([
       StringTable(
         '080404B0',
-        [         StringStruct('CompanyName', '恋天 / shenyun919'),
-         StringStruct('FileDescription', '微钉助手 - 贴在微信/钉钉窗口旁边的桌面话术助手'),
-         StringStruct('FileVersion', '1.5.0.3'),
+         [         StringStruct('CompanyName', '恋天 / shenyun919'),
+         StringStruct('FileDescription', '微钉助手 - 贴在微信/钉钉/飞书窗口旁边的桌面话术助手'),
+         StringStruct('FileVersion', '1.6.0.0'),
          StringStruct('InternalName', 'WeDingChatHelper'),
          StringStruct('LegalCopyright', '© 2026 恋天、shenyun919 保留所有权利'),
          StringStruct('OriginalFilename', 'WeDingChatHelper.exe'),
          StringStruct('ProductName', '微钉助手'),
-         StringStruct('ProductVersion', '1.5.0.3'),
+         StringStruct('ProductVersion', '1.6.0.0'),
          StringStruct('Comments', '原作者恋天创作 v1.0.0；shenyun919 自 v1.1.0 起在原版基础上继续研发。可自由安装与免费转发；未经两位作者许可，不得修改后重新发布或售卖。')])
     ]),
     VarFileInfo([VarStruct('Translation', [2052, 1200])])

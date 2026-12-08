@@ -1,13 +1,14 @@
 ﻿﻿微钉助手 · 源码说明
 ==================================================
 
-微钉助手 v1.5.0.3　作者：恋天 / shenyun919　© 2026 恋天、shenyun919 保留所有权利
+微钉助手 v1.6.0.0　作者：恋天 / shenyun919　© 2026 恋天、shenyun919 保留所有权利
 兼容微信：3.8 / 3.9 / 4.0 / 4.1 / 4.2　兼容钉钉：桌面版（Qt 壳 + Chromium 内容）
+兼容飞书：桌面版（Chromium 外壳 + 网页渲染内容，v1.6.0.0 起）
 
 
 一、这个包里有什么
 --------------------------------------------------
-app_pyside.py        主程序。整个界面 + 微信/钉钉双对接 + 无障碍门控热激活 + 诊断导出都在这一个文件里，约 350 KB
+app_pyside.py        主程序。整个界面 + 微信/钉钉/飞书三对接 + 无障碍门控热激活 + 诊断导出都在这一个文件里，约 350 KB
 store.py             数据层。读写 微钉助手.db，管默认配置（含 log_on）、常用回复、分类配色
 version_info.txt     exe 版本信息（打包后 exe 右键 → 属性 → 详细信息 里能看到）
 微钉助手.ico          程序图标（打包用）
@@ -39,7 +40,7 @@ uia_gen\             随包的 UIA 接口模块（打包必须带上，见第九
 
 三、从源码运行
 --------------------------------------------------
-1. 把整个文件夹解到任意目录（中文、英文均可；实测 v1.5 起已不受路径语言
+1. 把整个文件夹解到任意目录（中文、英文均可；实测 v1.3.0 起已不受路径语言
    影响，当年的「中文路径报错」是旧 PyInstaller 打包方式的问题）。
    唯一的小限制：构建目录建议用纯英文路径（PyInstaller 旧坑）。
 2. 用 pythonw 启动，不留黑框控制台：
@@ -96,20 +97,27 @@ uia_gen\             随包的 UIA 接口模块（打包必须带上，见第九
                             下次微信启动由微信自己建树
    机制参考开源项目 wechatauto-replica（Apache-2.0）实现，只写微信进程内
    1 个字节的 Qt 无障碍 active 标志位，不注入代码、不挂钩子、不改文件
-8. class WeChatDiag
+8. class FeishuGate  ★ 1.6.0 新增，飞书（Chromium 内核）网页渲染区热激活
+   · render_windows(hwnd)   找主窗里宽度>400 的 Chrome_RenderWidgetHostHWND 子窗
+   · ensure(hwnd)           向这些子窗发 WM_GETOBJECT(UiaRootObjectId=-25)，
+                            飞书随即物化整棵无障碍树（实测 0.6~1 秒、160+ 节点）；
+                            8 秒内不重复发；空闲后飞书会自己关回去，所以每次读前调
+   · 与 WxGate 的区别：WxGate 改微信进程里 1 个字节；这里只发一条窗口消息，
+     不改文件、不注入代码、不挂钩子
+9. class WeChatDiag
    · _ver(path)           读 exe 文件版本号（微信版本）
    · windows()            枚举「像微信」的窗口：进程名 + 类名 + 标题一起判断
    · tree(root, 500)      把 UIA 树拍平成一列文本
    · report()             生成 诊断报告.txt。拍树前先热激活一次，报告里多
                           一节「无障碍树状态」；拍树顺序微信主进程优先，
                           WeChatAppEx.exe（小程序运行时）排后面，不误导排查
-9. 主窗 MainWindow：左导航九页（话术、备注、分类、快捷回复、外观、微信、危险操作、关于…）
-10. 快捷条 QuickBar：贴微信底部、与微信等宽、按条数自适应高度、超屏出滚动条、
+10. 主窗 MainWindow：左导航九页（话术、备注、分类、快捷回复、外观、微信、危险操作、关于…）
+11. 快捷条 QuickBar：贴微信底部、与微信等宽、按条数自适应高度、超屏出滚动条、
      常用短语开关（与设置页双向同步）；右上角三图标：眼睛（短语开关）、
      短横/方框（主面板收起/唤回，1.4.0.0）、×（关闭；主面板收起时禁用）；
      发送走主窗 send_script，同样吃到热激活；短语行按 QuickChip 真实宽度
      排放（1.3.9.8，大字号不切半个方块）
-11. 入口：单实例锁 微钉助手.lock；唤醒文件 助手唤醒.txt（重复启动时把
+12. 入口：单实例锁 微钉助手.lock；唤醒文件 助手唤醒.txt（重复启动时把
      主面板和快捷条一起唤回；store.init() 提前到 log_boot 之前，
      否则启动日志读不到 log_on 开关——1.3.9.6）
 
@@ -130,9 +138,9 @@ uia_gen\             随包的 UIA 接口模块（打包必须带上，见第九
   只保留数据和说明书，别把作者的库直接发出去。
 
 
-六、微信对接：四个参数 + 三层兜底
+六、对接参数：微信 / 钉钉 / 飞书
 --------------------------------------------------
-设置 → 危险操作 → 「微信对接参数」这四格，就是全部需要动的地方：
+设置 → 危险操作 → 「对接参数」这四格，就是全部需要动的地方（按当前目标显示）：
 
   wx_process      微信进程名。可填多个，逗号分隔。
                   留空/按默认时，程序自动认 weixin.exe（4.x）和 wechat.exe（3.x）
@@ -147,6 +155,35 @@ uia_gen\             随包的 UIA 接口模块（打包必须带上，见第九
 
 发送按钮：名字对不上时，取类名含 XOutlineButton 的按钮中最靠右下角的；
           再不行就回车发送（3.x 回车即发送）。
+
+
+钉钉（v1.2 起）：同一个助手、同一套四格参数，值换成——
+  wx_process     dingtalk.exe
+  wx_name_node   title_label（IM 内容区 ChatHeadView 里）
+  wx_input_node  textEdit（控件类型 Document/Edit）
+  wx_send_btn    发送(S)
+
+飞书（v1.6.0.0）：同为四格参数，但填的是「界面类名」而不是 AutomationId
+（飞书网页节点的 aid 基本为空）——
+  wx_process     feishu.exe（国际版另认 lark.exe）
+  wx_name_node   chatWindow_chatName       会话名容器的类名，名字在它的子节点
+  wx_input_node  innerdocbody              富文本编辑器（控件类型是 Group，不是 Edit）
+  wx_send_btn    send-button-container     发送按钮，Name 为空，靠类名认
+  「自动识别节点」对飞书直接填这三个固定类名，不用扫。
+
+飞书和另外两个的根本差异（改代码前必须知道）：
+  ① 聊天区是 Chromium 网页渲染，挂在子窗 Chrome_RenderWidgetHostHWND 下，
+     无障碍树默认关着。不先调 FeishuGate.ensure(hwnd) 发 WM_GETOBJECT，
+     整棵树只有一个空壳，什么都读不到。
+  ② 输入框是 contenteditable，没有 ValuePattern / TextPattern，写不进也读不出。
+     所以「填」只能走剪贴板 + Ctrl+V（和微信/钉钉的注入路线一致），
+     「有没有内容」只能看发送按钮类名里有没有 --disable（空的时候有）。
+     WeChatSender.field_empty() / draft() / _run_send 里的 field_left()、
+     field_text()、files_pending() 都为飞书留了分支。
+  ③ 发送按钮是网页绘制的，没有 Invoke 模式，btn.Click() 无效，
+     必须 click_center() 真点坐标（do_action("btn") 里已分支）。
+  ④ 主窗类名 Chrome_WidgetWin_1 同进程还会开文档窗/小程序窗，
+     靠标题（飞书/Feishu/Lark）过滤。
 
 
 七、微信以后再改版怎么办（不用改代码）
@@ -173,9 +210,16 @@ uia_gen\             随包的 UIA 接口模块（打包必须带上，见第九
 （微信.png / 支付宝.png 是关于页「打赏作者」的收款码，v1.5.0.3 起随包内置，
   交付 zip 里不需要单独放图片）
 
-本次 v1.5 的打包环境（实测可出包，可直接复用）：
+飞书适配改动（1.6.0.0）全在 app_pyside.py，不用装新依赖：
+  TARGET_DEFS 加第三项 + TARGET_FEISHU 常量；新类 FeishuGate；
+  find_hwnd 加 Chrome_WidgetWin_1 分支；_feishu_friend、input_field、draft、
+  send_button、field_empty、autodetect、WeChatDiag.windows 各加飞书分支；
+  follow_pick_target 从二元互斥改成遍历 TARGET_DEFS；
+  _run_send 里 field_left / field_text / files_pending / do_action 加飞书分支。
+
+本次 v1.6 的打包环境（实测可出包，可直接复用）：
   Python 3.13.3 + PySide6 6.12.0 + PyInstaller 6.22.3 + uiautomation / pywin32 / comtypes
-  产物 WeDingChatHelper.exe 约 45.5 MB，属性里 FileVersion / ProductVersion 均为 1.5.0.3
+  产物 WeDingChatHelper.exe 约 45.5 MB，属性里 FileVersion / ProductVersion 均为 1.6.0.0
   （1.3.9.1：修复设置页新开关说明太长把开关挤出窗口右缘；
    1.3.9.2：修复钉钉偶发把附件粘成 file:/// 路径文本发出去；
    1.3.9.3：正文与附件改成两条发；
@@ -205,7 +249,10 @@ uia_gen\             随包的 UIA 接口模块（打包必须带上，见第九
             双开的 2 号保留任务栏按钮便于分辨）；
    1.5.0.3：移除已过时的双开功能（跟随已覆盖双软件）；两份说明书按
             「由来/安装/版本/上手/功能/免责」重构；关于页新增
-            「打赏作者」（微信/支付宝收款码随包内置））
+            「打赏作者」（微信/支付宝收款码随包内置））；
+   1.6.0.0：新增飞书对接（TARGET_DEFS 第三项 + FeishuGate 无障碍热激活 +
+            飞书专用的输入框/会话名/发送按钮定位 + field_empty 空满判断）；
+            跟随活动窗口从二元互斥改为三目标遍历；版本号跃迁到 1.6）
 
 注意：--onefile 的产物是 dist\WeDingChatHelper.exe（1.4.2 起只发单文件版，不再提供目录版）。
 
@@ -220,7 +267,7 @@ uia_gen\             随包的 UIA 接口模块（打包必须带上，见第九
 --------------------------------------------------
 1. 【历史坑，已解决】旧版单文件 exe 放在中文路径会弹
    「Could not create temporary directory!」，界面出不来；
-   uiautomation 也会读不到节点。v1.5 系列实测中文路径已无问题，
+   uiautomation 也会读不到节点。v1.3.0 起实测中文路径已无问题，
    这一条仅作为历史记录保留——遇到旧包报此错，换新包即可。
 2. 微信进程同时挂着 5 个窗口，其中
    Qt51514WxTrayIconMessageWindowClass（1920×1023、完全隐藏）面积比主窗还大。
@@ -663,7 +710,7 @@ uia_gen\             随包的 UIA 接口模块（打包必须带上，见第九
         本机设置_2.json 读写函数（不再被主动调用）
       · 使用说明重构后的结构：软件由来/安装启动/版本记录/十分钟上手/
         跟随/主面板/快捷条/数据备份/设置一览/FAQ/免责申明（11 节）；
-        「纯英文路径」限制按用户实测撤销（v1.5 已不受路径语言影响）
+        「纯英文路径」限制按用户实测撤销（v1.3.0 起不受路径语言影响）
        无头回归 6 项全过（双开符号全删 / 设置页无双开有跟随 / Qt.Tool /
          托盘菜单 / 跟随链路 / 清空数据卡仍在）。另外本轮历次文档版本
        号统一（源码说明抬头从 1.4.0.0 起一直漏改）。
@@ -680,17 +727,74 @@ uia_gen\             随包的 UIA 接口模块（打包必须带上，见第九
        无头回归 3 项全过（bundled 找图 / 关于页出现打赏卡与名单文案 /
        两张 pixmap 150 宽）；offscreen 截图目视：两码对称完整、大小适中。
 
+36. ★ 飞书适配（1.6.0.0）：实测飞书 8.9.0.47 摸出来的四条硬结论，
+       改这套代码前先看完，能省两天：
+       ① 飞书外壳是原生 Views（侧栏 ButtonControl('搜索（Ctrl＋K）')、
+          标题栏'最小化'这些 UIA 都看得见），但聊天区在
+          Chrome_RenderWidgetHostHWND 子窗里，是无障碍树默认关闭的网页。
+          不预热时整棵树只有 root → Pane 链 → 空壳 DocumentControl。
+          预热方式：向渲染子窗 SendMessage(0x003D, -25, 0)
+          （WM_GETOBJECT + UiaRootObjectId），之后 0.6~1 秒内 160+ 节点全出。
+          注意返回值是 0，不能用返回值判断成败，只能看树有没有物化。
+          空闲一阵飞书会把树关回去，所以 FeishuGate.ensure 每次读前都要调，
+          用 8 秒 TTL 挡掉重复发送。
+       ② 输入框是 contenteditable 富文本（类名含 innerdocbody），
+          UIA 类型是 GroupControl 而不是 EditControl，全树没有任何
+          ValuePattern / TextPattern。所以：
+          · 原 input_field 的类名片段表（含 "Edit"）匹配不到它，必须单开分支；
+          · 写不进去 → 只能剪贴板 + Ctrl+V（和微信/钉钉同一条路线，可复用）；
+          · 读不出来 → 「输入框空不空」改看发送按钮类名里的 --disable
+            （空输入时飞书给按钮加这段类名），发没发出去也靠它回跳。
+       ③ 发送按钮（类名含 send-button-container）Name 是空串，
+          且没有 Invoke 模式，btn.Click() 静默无效，必须 click_center 点坐标。
+       ④ 主窗类名是 Chrome_WidgetWin_1（Chromium 外壳），同进程会开
+          文档窗、小程序窗等 Chrome_WidgetWin_1，靠标题（飞书/Feishu/Lark）
+          过滤；飞书主窗不带 WS_EX_TOOLWINDOW，这一点比钉钉省事。
+       另：会话名容器类名是 'chatWindow_chatName lark-drag-disable'
+       （后面还有空格串），匹配要用 startswith 不能用 ==。
+       实测记录：主窗 hwnd 327994、尺寸 1316×750、渲染子窗 2 个
+       （会话列表 448 宽 / 聊天区 676 宽），输入框 546×22 在窗口底部。
+       无头回归 24 项全过（目标表 / 进程反查 / 认窗 / 控件定位 /
+       draft 判空 / 会话名 / autodetect / 诊断）；真机实测填入 +
+       点按钮发送 + 回车发送全部成功，填入后立即清空验证无残留。
+
+37. ★ 残留锁撞上 PID 复用 → 双击完全没反应（1.6.0.0 修）：
+       QLockFile 的失效判断只看「锁里记的 pid 现在还活不活」，而 Windows
+       会复用 PID。强杀（任务管理器结束进程 / taskkill /F）或崩溃之后，
+       锁里的 pid 可能已经属于别的程序，QLockFile 于是坚信「已经有一份在跑」：
+       新进程 tryLock 失败 → 写个唤醒记号 → 正常退出（退出码 0）。
+       用户看到的就是双击毫无反应，任务管理器里也抓不到进程，最难查。
+       本次实测正好撞上：用户目录残留锁里是 pid=10064，而此刻 10064
+       已经是钉钉的一个子进程，于是 1.6.0.0 首次启动直接静默退出。
+       修法（_pid_is_this_app）：tryLock 失败后读锁文件第一行的 pid，
+       用 QueryFullProcessImageNameW 取该进程镜像名，和 sys.executable
+       比对；不是本程序就删锁重来一次；真是另一份在跑才交给它唤醒。
+       验证：伪造 pid=explorer 的锁文件后启动，程序正常起来。
+       用户侧临时解法（老版本）：删掉目录里的 微钉助手.lock 再双击。
+
+38. ★ 快捷条又占任务栏（1.6.0.0 补充，用户反馈）：v1.5.0.2 只给主面板
+       MainWindow 传了 tool=True，快捷条 QuickWindow 的 super().__init__
+       漏了这个参数，于是它仍是 Qt.Window，任务栏上多出一格「微钉助手」
+       （主面板其实已经隐藏了，用户看到的是快捷条）。
+       修法：QuickWindow 初始化也传 tool=not _inst_suffix()。
+       判别方法：EnumWindows 看类名——Qt.Tool 的窗口类是
+       Qt6xxxxQWindowToolSaveBits，普通窗口是 Qt6xxxxQWindowIcon；
+       或直接看扩展样式 exstyle & 0x80（WS_EX_TOOLWINDOW）。
+       实测修后两个窗口 exstyle 都是 0x00080080，任务栏干净。
+       顺手：设置页「跟随活动窗口」底下的小字去掉「（v1.5，默认开）」，
+       这类文案微调不动版本号。
+
 
 十、版本与约定
 --------------------------------------------------
 · 作者：恋天（v1.0.0 原创作）／shenyun919（自 v1.1.0 起在原版基础上继续研发）
-  版本：v1.5.0.3　© 2026 恋天、shenyun919 保留所有权利
+  版本：v1.6.0.0　© 2026 恋天、shenyun919 保留所有权利
   关于页、exe 属性 (CompanyName / LegalCopyright / Comments)、两份说明书与
   本条已同步共同署名
 · 环境里可以用 D:\wxbuild\venv（本机实测过的独立 venv，
   Python 3.13.3 + 上述同版本库）直接打包；构建目录建议用纯英文路径，
   拷源码过去再跑，产物先冒烟再覆盖。
-· v1.5 起中文路径实测可使用（当年「必须纯英文路径」的限制已解除）；
+· v1.3.0 起中文路径实测可使用（当年「必须纯英文路径」的限制已解除）；
   使用说明里不再写路径限制。
 · 1.4.2 起只发单文件版（目录版不再提供）：客户拿到一个 exe 加说明书就能用；
   交付压缩包只放 exe + 使用说明 + version_info，不放作者的 微钉助手.db

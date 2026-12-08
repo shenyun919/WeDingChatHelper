@@ -30,14 +30,14 @@ from PySide6.QtWidgets import (
 
 # ---------- 软件信息：关于页、窗口标题、exe 属性三处共用一套 ----------
 APP_NAME = "微钉助手"
-APP_VERSION = "1.5.0.3"            # 完整四段版本号，与 exe 属性版本、打包的 version_info.txt 保持一致
+APP_VERSION = "1.6.0.0"            # 完整四段版本号，与 exe 属性版本、打包的 version_info.txt 保持一致
 APP_BUILD = "2026-12-05"
 APP_AUTHOR = "恋天"
 APP_AUTHOR2 = "shenyun919"          # 1.1.0 起在原版基础上继续研发：话术/分类排序、时间正反序、钉钉分条发送等
 APP_COPYRIGHT = "© 2026 恋天、shenyun919 保留所有权利"
 APP_INTRO = (
-    "微钉助手是一个贴在微信或钉钉窗口旁边的桌面小工具。它把常用回复、客户备注和分类话术收在一处："
-    "切到哪个好友，最上面就显示这个人的备注；双击任意一条话术，内容直接发进微信或钉钉的当前聊天；"
+    "微钉助手是一个贴在微信、钉钉或飞书窗口旁边的桌面小工具。它把常用回复、客户备注和分类话术收在一处："
+    "切到哪个好友，最上面就显示这个人的备注；双击任意一条话术，内容直接发进对接软件的当前聊天；"
     "窗口底边还挂着一条和目标窗口等宽的快捷条，敲两个字就把合适的话术搜出来点一下就发。"
     "消息发出去用的是聊天软件自己的输入框和发送按钮，不碰聊天记录；所有数据都只存在本机软件目录的"
     "微钉助手.db 里，不联网、不上传、不需要账号。")
@@ -46,7 +46,7 @@ APP_TERMS = (
     "界面、图标、文案的版权归两位作者共同所有。"
     "你可以自由安装、在自己或别人的电脑上使用，也欢迎免费转发给需要的人，请连同 使用说明.txt 一起给。"
     "未经两位作者许可，不得反编译、去壳、修改后重新发布，不得改名冒充、出租、售卖或打包进付费产品。"
-    "软件按「现状」提供：作者会尽力保证稳定，但因微信、钉钉客户端版本更新、系统环境差异或操作不当"
+    "软件按「现状」提供：作者会尽力保证稳定，但因微信、钉钉、飞书客户端版本更新、系统环境差异或操作不当"
     "造成的问题，作者不承担由此产生的间接损失。")
 
 _GEN_MODULES = (
@@ -343,12 +343,15 @@ class WeChatLink:
         那种窗口被强行 ShowWindow 会凭空冒出一个空白的微信窗，
         关掉它还会把微信带崩。
         钉钉：主窗常年带 WS_EX_TOOLWINDOW（不在任务栏，只在托盘），
-        不能按 TOOLWINDOW 过滤，改按「Qt5 壳 + 标题 钉钉/DingTalk」认。"""
+        不能按 TOOLWINDOW 过滤，改按「Qt5 壳 + 标题 钉钉/DingTalk」认。
+        飞书（v1.5.0.4）：Chromium 外壳，主窗是 Chrome_WidgetWin_1 + 标题「飞书」；
+        同进程还会开文档窗、小程序窗等独立窗口，标题不同，靠标题过滤掉。"""
         if win32gui is None or win32process is None:
             return 0
         names = WeChatLink.proc_names(target)
         tgt = target or wx_target()
         ding = tgt == TARGET_DING
+        feishu = tgt == TARGET_FEISHU
         titles = TARGET_DEFS[tgt]["titles"]
         best = [0, 0]           # 可见、未最小化
         mini = [0, 0]           # 最小化（还能正常恢复）
@@ -366,7 +369,11 @@ class WeChatLink:
                     return True
                 cls = win32gui.GetClassName(h) or ""
                 title = win32gui.GetWindowText(h) or ""
-                if ding:
+                if feishu:
+                    # 飞书：Chromium 外壳 + 标题匹配；文档/小程序等独立窗标题对不上
+                    if not (cls == "Chrome_WidgetWin_1" and title in titles):
+                        return True
+                elif ding:
                     # 钉钉：Qt 壳 + 标题匹配（托盘窗 CTrayUIMgr、隐藏小窗都不是 Qt5 前缀）
                     if not (cls.startswith("Qt5") and title in titles):
                         return True
@@ -481,7 +488,8 @@ class WeChatLink:
         """读当前聊天对象名：AutomationId 含关键字的节点，取它的 Name。
         微信 4.x 界面树没物化时整棵树是空壳（一个内容节点都没有），
         第一轮读不到会把树热激活（WxGate.ensure）再读一遍。
-        钉钉走专用分支：IM 内容区 → 会话头部 ChatHeadView → title_label。"""
+        钉钉走专用分支：IM 内容区 → 会话头部 ChatHeadView → title_label。
+        飞书走专用分支：网页渲染区热激活后，会话名在 chatWindow_chatName 容器里。"""
         if uia is None:
             return ""
         hwnd = hwnd or WeChatLink.find_hwnd()
@@ -489,6 +497,8 @@ class WeChatLink:
             return ""
         if wx_target() == TARGET_DING:
             return WeChatLink._ding_friend(hwnd)
+        if wx_target() == TARGET_FEISHU:
+            return WeChatLink._feishu_friend(hwnd)
         key = (store.config("wx_name_node", "current_chat_name_label") or "").strip()
         for turn in (0, 1):
             if turn:
@@ -540,6 +550,42 @@ class WeChatLink:
             depth=12, guard=400)
         if t is not None:
             return (t.Name or "").strip()
+        return ""
+
+    @staticmethod
+    def _feishu_friend(hwnd):
+        """飞书（v1.5.0.4）：读当前会话名。
+        网页渲染区默认是空壳，先热激活 UIA 树再读（第一轮读不到就激活后重试）。
+        会话名挂在 chatWindow_chatName 容器下，容器本身无名，名字在它的子节点里。
+        没开会话（停在欢迎页）时返回空串。"""
+        if uia is None or not hwnd:
+            return ""
+        for turn in (0, 1):
+            if turn:
+                if not FeishuGate.ensure(hwnd):
+                    break
+            try:
+                root = uia.ControlFromHandle(hwnd)
+            except Exception:
+                return ""
+            if root is None:
+                return ""
+            node = WeChatSender.find(
+                root,
+                lambda el: (el.ClassName or "").startswith("chatWindow_chatName"),
+                depth=32, guard=5000)
+            if node is None:
+                continue
+            try:
+                for c in node.GetChildren():
+                    nm = (c.Name or "").strip()
+                    if nm:
+                        return nm
+            except Exception:
+                pass
+            nm = (node.Name or "").strip()
+            if nm:
+                return nm
         return ""
 
     @staticmethod
@@ -633,6 +679,7 @@ _CHAT_TAIL_RE = re.compile(r"(?:(?:长按|按住)鼠标\s*)?语音输入(?:文�
 # 钉钉的 UIA 树默认完整暴露，不需要 WxGate 热激活。
 TARGET_WECHAT = "wechat"
 TARGET_DING = "dingtalk"
+TARGET_FEISHU = "feishu"
 TARGET_DEFS = {
     TARGET_WECHAT: {
         "label": "微信",
@@ -652,11 +699,25 @@ TARGET_DEFS = {
         "send_btn": "发送(S)",
         "name_view": "ChatHeadView",
     },
+    TARGET_FEISHU: {
+        # 飞书（v1.5.0.4）：外壳是原生 Views，聊天区却是 Chromium 网页渲染。
+        # 三个锚点都是 class 而不是 AutomationId（飞书网页节点的 aid 基本为空），
+        # 输入框是富文本编辑器、没有 ValuePattern，所以「有没有内容」靠发送
+        # 按钮上的 --disable 标记判断（见 WeChatSender.field_empty）。
+        "label": "飞书",
+        "procs": ("feishu.exe", "lark.exe"),
+        "titles": ("飞书", "Feishu", "Lark"),
+        "name_node": "chatWindow_chatName",
+        "input_node": "innerdocbody",
+        "send_btn": "send-button-container",
+        "name_view": "chatContainer__headerWrapper",
+        "web": True,          # 网页渲染内核：UIA 树要热激活才能读
+    },
 }
 
 
 def wx_target():
-    """当前对接目标：'wechat'（默认）或 'dingtalk'"""
+    """当前对接目标：'wechat'（默认）/ 'dingtalk' / 'feishu'"""
     try:
         return store.config("wx_target", TARGET_WECHAT) or TARGET_WECHAT
     except Exception:
@@ -708,6 +769,82 @@ class _MODULEENTRY32W(ctypes.Structure):
         ("szModule", ctypes.c_wchar * 256),
         ("szExePath", ctypes.c_wchar * 260),
     ]
+
+
+class FeishuGate:
+    """飞书（Chromium 内核）UIA 树热激活（v1.5.0.4）。
+
+    现象：飞书主窗的外壳是原生 Views，侧栏、标题栏、最小化按钮这些 UIA 都看得见；
+    但聊天区是网页渲染，挂在子窗 Chrome_RenderWidgetHostHWND 下。默认状态下
+    那棵树只有一个空壳（一个没有子节点的 DocumentControl），会话名、输入框、
+    发送按钮一个都读不到——Chromium 的无障碍树没开。
+
+    原理：Chromium 只有检测到「有辅助技术在用」才物化无障碍树。向渲染子窗发一条
+    WM_GETOBJECT（UiaRootObjectId = -25）就相当于打了个招呼，飞书随即把整棵树建起来
+    （实测 0.6~1 秒内 160 多个节点）。空闲一段时间它会自己关回去，所以每次读之前
+    调一次 ensure；刚预热过的 8 秒内不重复发，避免反复打扰主线程。
+
+    做法：只发一条窗口消息，不改文件、不注入代码、不挂钩子。
+    代价：ensure 里有 0.55 秒等待（只在冷启动/过期时发生）。
+    """
+
+    _WM_GETOBJECT = 0x003D
+    _UIA_ROOT_ID = -25
+    _TTL = 8.0                 # 预热有效秒数
+    _warm = {}                 # hwnd -> 上次预热时刻
+
+    @staticmethod
+    def render_windows(hwnd):
+        """主窗里宽度超过 400 的渲染子窗（会话列表和聊天区各一个，还有 0×0 的空壳）"""
+        out = []
+        if win32gui is None or not hwnd:
+            return out
+
+        def cb(h, _):
+            try:
+                if win32gui.GetClassName(h) != "Chrome_RenderWidgetHostHWND":
+                    return True
+                r = win32gui.GetWindowRect(h)
+                if r[2] - r[0] > 400 and r[3] - r[1] > 300:
+                    out.append(h)
+            except Exception:
+                pass
+            return True
+
+        try:
+            win32gui.EnumChildWindows(hwnd, cb, None)
+        except Exception:
+            pass
+        return out
+
+    @classmethod
+    def ensure(cls, hwnd):
+        """确保 UIA 树是热的。返回 False 表示这个窗口里没有网页渲染区（大概不是飞书主窗）"""
+        if uia is None or not hwnd:
+            return False
+        now = time.time()
+        if now - cls._warm.get(hwnd, 0) < cls._TTL:
+            return True
+        targets = cls.render_windows(hwnd)
+        if not targets:
+            return False
+        for h in targets:
+            try:
+                ctypes.windll.user32.SendMessageW(
+                    h, cls._WM_GETOBJECT, cls._UIA_ROOT_ID, 0)
+            except Exception:
+                pass
+        time.sleep(0.55)
+        cls._warm[hwnd] = time.time()
+        return True
+
+    @classmethod
+    def note(cls):
+        """日志用：最近预热过哪些窗口"""
+        try:
+            return {k: round(time.time() - v, 1) for k, v in cls._warm.items()}
+        except Exception:
+            return {}
 
 
 class WxGate:
@@ -1025,6 +1162,9 @@ class WxGate:
             return False
         if wx_target() == TARGET_DING:
             return True            # 钉钉的 UIA 树默认完整，无需热激活
+        if wx_target() == TARGET_FEISHU:
+            # 飞书：树默认是空壳，靠 FeishuGate 热激活（v1.5.0.4）
+            return FeishuGate.ensure(hwnd)
         if cls._mmui_present(hwnd, 0.0):       # 已物化：零成本直接过
             cls._fail_note = ""
             return True
@@ -1178,7 +1318,26 @@ class WeChatSender:
         """定位聊天输入框。对接目标不同节点名也不同，这里三层兑底：
         1) 设置里的节点名 + 几个已知的节点名；2) 按类名认；3) 按位置认（窗口下半屏最宽的那个输入框）。
         微信 4.2 是 chat_input_field / mmui::ChatInputField，3.9 是 RichEdit；
-        钉钉是 textEdit / im_chat::InputRichTextEdit。"""
+        钉钉是 textEdit / im_chat::InputRichTextEdit；
+        飞书（v1.5.0.4）是类名带 innerdocbody 的富文本编辑器（没有 AutomationId）。"""
+        if wx_target() == TARGET_FEISHU:
+            # 飞书：按类名认。树没热起来时先激活再搜一遍（两轮就够）
+            for turn in (0, 1):
+                hit = WeChatSender.find(
+                    root, lambda el: "innerdocbody" in (el.ClassName or ""),
+                    depth=32, guard=5000)
+                if hit is not None:
+                    return hit
+                if turn:
+                    break
+                try:
+                    h = root.NativeWindowHandle
+                except Exception:
+                    h = 0
+                if not h or not FeishuGate.ensure(h):
+                    break
+                root = WeChatSender.root(h) or root
+            return None
         key = (store.config("wx_input_node", "") or target_def()["input_node"]).strip()
         keys = [key, "chat_input_field", "chat_input", "input_field", "chatInput", "textEdit"]
         tried = set()
@@ -1270,6 +1429,11 @@ class WeChatSender:
 
     @staticmethod
     def send_button(root):
+        if wx_target() == TARGET_FEISHU:
+            # 飞书：发送按钮 Name 是空的，靠类名认（空输入时类名多一段 --disable）
+            return WeChatSender.find(
+                root, lambda el: "send-button-container" in (el.ClassName or ""),
+                depth=32, guard=5000)
         name = (store.config("wx_send_btn", "") or target_def()["send_btn"]).strip()
         if name:
             hit = WeChatSender.find(
@@ -1369,14 +1533,39 @@ class WeChatSender:
 
     @staticmethod
     def draft(root):
-        """输入框里现有的文字；取不到就当空的"""
+        """输入框里现有的文字；取不到就当空的。
+        飞书（v1.5.0.4）：富文本编辑器没有 ValuePattern，读不到真字；
+        改用发送按钮上的 --disable 标记判断空/满（空的时候它是灰的）。
+        返回的占位串只用来做「有没有内容」判断，不参与内容比对。"""
         field = WeChatSender.input_field(root)
         if field is None:
             return None, ""
+        if wx_target() == TARGET_FEISHU:
+            return field, ("" if WeChatSender.field_empty(root) else "\u200b")
         try:
             return field, (field.GetValuePattern().Value or "")
         except Exception:
             return field, ""
+
+    @staticmethod
+    def field_empty(root):
+        """输入框是不是空的。飞书读不到文字，用发送按钮的禁用标记间接判断；
+        其它目标沿用原来的「读 ValuePattern 看是不是空白」。"""
+        if wx_target() == TARGET_FEISHU:
+            btn = WeChatSender.send_button(root)
+            if btn is None:
+                return True
+            try:
+                return "--disable" in (btn.ClassName or "")
+            except Exception:
+                return True
+        field = WeChatSender.input_field(root)
+        if field is None:
+            return True
+        try:
+            return not (field.GetValuePattern().Value or "").strip()
+        except Exception:
+            return True
 
     @staticmethod
     def clip_text(txt):
@@ -1435,8 +1624,14 @@ class WeChatSender:
 
     @staticmethod
     def autodetect():
-        """扫一遍微信界面，猜出四个参数该填什么——微信改了名，用户点一下这个就行"""
+        """扫一遍目标界面，猜出四个参数该填什么——界面改了名，用户点一下这个就行。
+        飞书（v1.5.0.4）的锚点都是类名且固定，直接填，不用扫。"""
         out = {"wx_process": "", "wx_name_node": "", "wx_input_node": "", "wx_send_btn": ""}
+        if wx_target() == TARGET_FEISHU:
+            out["wx_name_node"] = "chatWindow_chatName"
+            out["wx_input_node"] = "innerdocbody"
+            out["wx_send_btn"] = "send-button-container"
+            return out
         hwnd = WeChatLink.find_hwnd()
         if not hwnd or uia is None:
             return out
@@ -1543,6 +1738,7 @@ class WeChatDiag:
         钉钉：dingtalk.exe / Qt5xxxx + 钉钉标题）。"""
         out = []
         ding = wx_target() == TARGET_DING
+        feishu = wx_target() == TARGET_FEISHU
         titles = target_def()["titles"]
 
         def cb(h, _):
@@ -1560,7 +1756,10 @@ class WeChatDiag:
                 w, hh = r[2] - r[0], r[3] - r[1]
                 if w < 200 or hh < 150:
                     return True
-                if ding:
+                if feishu:
+                    hit = (base in ("feishu.exe", "lark.exe")
+                           or (cls == "Chrome_WidgetWin_1" and title in titles))
+                elif ding:
                     hit = (base == "dingtalk.exe"
                            or (cls.startswith("Qt5") and title in titles))
                 else:
@@ -1665,6 +1864,9 @@ class WeChatDiag:
         if hwnd and uia is not None:
             if wx_target() == TARGET_DING:
                 gate_note = "钉钉界面树默认完整暴露（无需热激活）"
+            elif wx_target() == TARGET_FEISHU:
+                gate_note = ("飞书网页渲染区 UIA 树已热激活" if FeishuGate.ensure(hwnd)
+                             else "飞书渲染子窗没找到，树没热起来")
             elif WxGate.ensure(hwnd):
                 gate_note = "界面树已物化（mmui 控件可见）"
             else:
@@ -5346,8 +5548,7 @@ class SettingWindow(RoundedWindow):
         qr_row.addStretch(1)
         il4.addLayout(qr_row)
         il4.addSpacing(4)
-        sponsor = label("任意金额都是心意；赞助满 10 元及以上的朋友，将进入软件的「赞助者名单」长期展示。"
-                        "无论是否打赏，都感谢你的使用与反馈。",
+        sponsor = label("任意金额都是心意。无论是否打赏，都感谢你的使用与反馈。",
                         10.5, "normal", PLACEHOLDER)
         sponsor.setWordWrap(True)
         il4.addWidget(sponsor)
@@ -5392,10 +5593,10 @@ class SettingWindow(RoundedWindow):
         il.addLayout(trow)
         il.addLayout(self.switch_block(
             "跟随活动窗口",
-            "切到哪个聊天软件就吸到哪个（v1.5，默认开）",
+            "切到哪个聊天软件就吸到哪个",
             "wx_follow_active", self.on_follow_toggle))
-        tip = label("跟随开启时，前台切到微信或钉钉，助手自动贴到它旁边；"
-                    "两个软件同时开着就都支持，无需手动切换。不想跟随可关掉开关，"
+        tip = label("跟随开启时，前台切到微信、钉钉或飞书，助手自动贴到它旁边；"
+                    "三个软件同时开着就都支持，无需手动切换。不想跟随可关掉开关，"
                     "固定对接当前目标。", 10.5, "normal", PLACEHOLDER)
         tip.setWordWrap(True)
         il.addWidget(tip)
@@ -5403,16 +5604,16 @@ class SettingWindow(RoundedWindow):
         for title, hint, key, default in (
             ("进程名",
              "一般不用改：程序会自动认当前对接目标的进程"
-             "（微信 Weixin.exe / WeChat.exe，钉钉 DingTalk.exe）",
+             "（微信 Weixin.exe / WeChat.exe，钉钉 DingTalk.exe，飞书 Feishu.exe）",
              "wx_process", ",".join(d["procs"])),
             ("好友名节点",
-             "AutomationId 含这段文字的节点，取它的名字当好友名",
+             "微信/钉钉：AutomationId 含这段文字的节点；飞书：会话名容器的界面类名",
              "wx_name_node", d["name_node"]),
             ("聊天输入框节点",
-             "发送时往哪个输入框贴内容，一般不用改",
+             "发送时往哪个输入框贴内容，一般不用改；飞书填的是界面类名",
              "wx_input_node", d["input_node"]),
             ("发送按钮名称",
-             "找名字等于这个的按钮来点发送；找不到就改用回车",
+             "找名字等于这个的按钮来点发送；飞书填界面类名，找不到就改用回车",
              "wx_send_btn", d["send_btn"]),
         ):
             row = QHBoxLayout()
@@ -5538,7 +5739,7 @@ class SettingWindow(RoundedWindow):
         """跟随活动窗口（v1.5.0）：默认开；关掉后固定对接当前目标"""
         store.set_config("wx_follow_active", "1" if checked else "0")
         if checked:
-            self.wx_status.setText("已开启跟随：切到微信或钉钉，助手会自动吸过去")
+            self.wx_status.setText("已开启跟随：切到微信、钉钉或飞书，助手会自动吸过去")
         else:
             self.wx_status.setText("已关闭跟随：固定对接当前目标")
         try:
@@ -5987,7 +6188,8 @@ class QuickWindow(RoundedWindow):
         st = quick_style()
         self._st = st
         super().__init__(max(360, self._wx_width() or 500), st["strip_h"],
-                         bg=st["bg"], flexible=True, min_size=(360, 46))
+                         bg=st["bg"], flexible=True, min_size=(360, 46),
+                         tool=not _inst_suffix())
         self.owner = owner
         self.items = []
         self.rows = {}
@@ -6599,15 +6801,22 @@ class MainWindow(RoundedWindow):
         self.force_wx_refresh()
 
     def follow_pick_target(self):
-        """跟随兜底：当前目标没窗口（没开/收进托盘），另一半有 → 切过去。
-        （前台实时跟随由 watch_foreground 负责）"""
+        """跟随兜底：当前目标没窗口（没开/收进托盘），别家哪个有窗口就切哪个。
+        （前台实时跟随由 watch_foreground 负责；v1.5.0.4 起支持飞书，
+        三方并存，从「二选一」改成遍历所有候选目标。）"""
         if store.config("wx_follow_active", "0") != "1":
             return False
         try:
             if WeChatLink.find_hwnd():
                 return False
-            other = TARGET_DING if wx_target() == TARGET_WECHAT else TARGET_WECHAT
-            if not WeChatLink.find_hwnd(target=other):
+            other = None
+            for app in TARGET_DEFS:
+                if app == wx_target():
+                    continue
+                if WeChatLink.find_hwnd(target=app):
+                    other = app
+                    break
+            if not other:
                 return False
             apply_target(other)
             write_log("follow switch (fallback) -> %s" % other)
@@ -7340,6 +7549,9 @@ class MainWindow(RoundedWindow):
         state = {"fg_tries": 0}
 
         def field_left():
+            if wx_target() == TARGET_FEISHU:
+                # 飞书读不到文字，只能看发送按钮亮没亮
+                return "" if WeChatSender.field_empty(root) else "\u200b"
             try:
                 return (field.GetValuePattern().Value or "").strip()
             except Exception:
@@ -7433,6 +7645,11 @@ class MainWindow(RoundedWindow):
             if act == "btn":
                 btn = WeChatSender.send_button(root)
                 if btn is not None:
+                    if wx_target() == TARGET_FEISHU:
+                        # 飞书按钮是网页绘制的，没有 Invoke 模式，只能点坐标
+                        if not WeChatSender.field_empty(root):
+                            WeChatSender.click_center(btn)
+                        return
                     try:
                         if btn.IsEnabled:
                             btn.Click()
@@ -7486,6 +7703,8 @@ class MainWindow(RoundedWindow):
             except Exception:
                 pass
             btn = WeChatSender.send_button(root)
+            if wx_target() == TARGET_FEISHU:
+                return bool(btn is not None and not WeChatSender.field_empty(root))
             try:
                 return bool(btn is not None and btn.IsEnabled)
             except Exception:
@@ -7558,6 +7777,8 @@ class MainWindow(RoundedWindow):
 
         # 确认微信在前台再粘贴，最多试 6 次
         def field_text():
+            if wx_target() == TARGET_FEISHU:
+                return ""            # 飞书读不到字，路径文本检查对它不适用
             try:
                 return field.GetValuePattern().Value or ""
             except Exception:
@@ -7977,16 +8198,63 @@ def wake_path():
     return os.path.join(_exe_base(), "助手唤醒%s.txt" % _inst_suffix())
 
 
+def _lock_pid(path):
+    """读 QLockFile 里记的 pid。文件格式是「pid\\n应用名\\n主机名」三行。"""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return int((fh.readline() or "").strip())
+    except Exception:
+        return 0
+
+
+def _pid_is_this_app(pid):
+    """这个 pid 现在跑的还是不是本程序。
+    PID 会被系统复用，光看「进程活不活」不可靠（v1.6 实测踩到：
+    残留锁里记的 pid 已被别的程序占用，QLockFile 于是一直认为还开着）。"""
+    if not pid:
+        return False
+    try:
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+        if not h:
+            return False
+        try:
+            buf = ctypes.create_unicode_buffer(32768)
+            size = ctypes.c_ulong(32768)
+            ok = ctypes.windll.kernel32.QueryFullProcessImageNameW(
+                h, 0, buf, ctypes.byref(size))
+            if not ok:
+                return False
+            return (os.path.basename(buf.value).lower()
+                    == os.path.basename(sys.executable).lower())
+        finally:
+            ctypes.windll.kernel32.CloseHandle(h)
+    except Exception:
+        return False
+
+
 def single_instance():
     """已经有实例在跑就不开第二个，返回 QLockFile 让调用方留着引用。
-    锁跟 exe 目录走（历史双开机制 2 号用 微钉助手_2.lock，现已单实例跟随）。"""
+    锁跟 exe 目录走（历史双开机制 2 号用 微钉助手_2.lock，现已单实例跟随）。
+    v1.6.0.0：拿到锁失败时再核对一次锁里的 pid 到底是不是本程序——
+    强杀/崩溃留下的锁如果撞上 PID 复用，QLockFile 会误判成「还开着」，
+    用户看到的就是双击完全没反应，自己很难查。不是本程序就删掉重来。"""
     from PySide6.QtCore import QLockFile
     path = os.path.join(_exe_base(), "微钉助手%s.lock" % _inst_suffix())
     lock = QLockFile(path)
     lock.setStaleLockTime(0)          # 崩溃留下的锁文件也算失效（按进程判断）
-    if not lock.tryLock(100):
+    if lock.tryLock(100):
+        return lock
+    if _pid_is_this_app(_lock_pid(path)):
+        return None                   # 真是另一份在跑，交给它唤醒
+    try:
+        os.remove(path)
+    except Exception:
         return None
-    return lock
+    lock = QLockFile(path)
+    lock.setStaleLockTime(0)
+    if lock.tryLock(100):
+        return lock
+    return None
 
 
 def main():
